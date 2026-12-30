@@ -1,0 +1,290 @@
+//! Paleta das áreas chapadas e rótulo de cada pixel.
+//! Cores ficam em RGBA pré-multiplicado (0..1), assim "transparente" é só mais uma cor.
+
+use std::collections::HashMap;
+
+pub type Cor = [f32; 4];
+
+pub struct Imagem {
+    pub w: usize,
+    pub h: usize,
+    pub px: Vec<Cor>,
+}
+
+impl Imagem {
+    pub fn de_rgba(w: usize, h: usize, bytes: &[u8]) -> Self {
+        let px = bytes
+            .chunks_exact(4)
+            .map(|c| {
+                let a = c[3] as f32 / 255.0;
+                [c[0] as f32 / 255.0 * a, c[1] as f32 / 255.0 * a, c[2] as f32 / 255.0 * a, a]
+            })
+            .collect();
+        Imagem { w, h, px }
+    }
+}
+
+pub fn dist(a: Cor, b: Cor) -> f32 {
+    a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum::<f32>().sqrt()
+}
+
+/// Quanto de `a` existe em `p`, supondo `p` = mistura de `a` e `b`. Sem limitar a 0..1.
+pub fn cobertura(p: Cor, a: Cor, b: Cor) -> f32 {
+    let (mut num, mut den) = (0.0, 0.0);
+    for i in 0..4 {
+        let d = a[i] - b[i];
+        num += (p[i] - b[i]) * d;
+        den += d * d;
+    }
+    if den < 1e-9 { 0.5 } else { num / den }
+}
+
+fn residuo_mistura(p: Cor, a: Cor, b: Cor) -> (f32, f32) {
+    let t = cobertura(p, a, b).clamp(0.0, 1.0);
+    let mut m = [0.0; 4];
+    for i in 0..4 {
+        m[i] = b[i] + (a[i] - b[i]) * t;
+    }
+    (dist(p, m), t)
+}
+
+#[derive(Clone, Debug)]
+pub struct OpcoesCor {
+    /// Distância abaixo da qual duas cores são a mesma.
+    pub juntar: f32,
+    /// Limite de cores na paleta (0 = automático).
+    pub max_cores: usize,
+}
+
+impl Default for OpcoesCor {
+    fn default() -> Self {
+        OpcoesCor { juntar: 0.07, max_cores: 0 }
+    }
+}
+
+pub struct Rotulos {
+    pub paleta: Vec<Cor>,
+    pub mapa: Vec<u16>,
+}
+
+const NADA: u16 = u16::MAX;
+
+pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
+    let (w, h) = (img.w, img.h);
+    let em = |x: i32, y: i32| img.px[y.clamp(0, h as i32 - 1) as usize * w + x.clamp(0, w as i32 - 1) as usize];
+    // 2 = miolo chapado, 1 = estável (linha fina), 0 = transição de serrilhado
+    let mut tipo = vec![0u8; w * h];
+    for y in 0..h as i32 {
+        for x in 0..w as i32 {
+            let p = em(x, y);
+            let mut maior = 0f32;
+            for (dx, dy) in [(1, 0), (0, 1), (1, 1), (1, -1), (-1, 0), (0, -1), (-1, -1), (-1, 1)] {
+                maior = maior.max(dist(p, em(x + dx, y + dy)));
+            }
+            let mut t = 2;
+            if maior > 0.045 {
+                t = 1;
+                for (dx, dy) in [(1, 0), (0, 1), (1, 1), (1, -1)] {
+                    let (a, b) = (em(x + dx, y + dy), em(x - dx, y - dy));
+                    let d = dist(a, b);
+                    if d > 0.06 {
+                        let (r, k) = residuo_mistura(p, a, b);
+                        if r < 0.05 + 0.1 * d && k > 0.03 && k < 0.97 {
+                            t = 0;
+                            break;
+                        }
+                    }
+                }
+            }
+            tipo[y as usize * w + x as usize] = t;
+        }
+    }
+
+    // Histograma quantizado; miolo pesa mais que linha fina.
+    let mut hist: HashMap<[i16; 4], (f64, f64, [f64; 4])> = HashMap::new();
+    for (i, &p) in img.px.iter().enumerate() {
+        if tipo[i] == 0 {
+            continue;
+        }
+        let k = p.map(|v| (v * 64.0).round() as i16);
+        let e = hist.entry(k).or_insert((0.0, 0.0, [0.0; 4]));
+        let peso = if tipo[i] == 2 { 1.0 } else { 0.25 };
+        e.0 += peso;
+        if tipo[i] == 2 {
+            e.1 += 1.0;
+        }
+        for c in 0..4 {
+            e.2[c] += p[c] as f64 * peso;
+        }
+    }
+    let mut grupos: Vec<_> = hist.into_iter().collect();
+    grupos.sort_by(|a, b| b.1.0.total_cmp(&a.1.0).then(a.0.cmp(&b.0)));
+
+    struct Item {
+        semente: Cor,
+        peso: f64,
+        miolo: f64,
+        soma: [f64; 4],
+        n: f64,
+    }
+    let mut itens: Vec<Item> = vec![];
+    for (_, (peso, miolo, soma)) in grupos {
+        let c = soma.map(|s| (s / peso) as f32);
+        match itens
+            .iter_mut()
+            .filter(|i| dist(i.semente, c) < op.juntar)
+            .min_by(|a, b| dist(a.semente, c).total_cmp(&dist(b.semente, c)))
+        {
+            Some(i) => {
+                i.peso += peso;
+                i.miolo += miolo;
+                // só a vizinhança imediata refina a média, para o serrilhado não puxar a cor
+                if dist(i.semente, c) < 0.03 {
+                    i.n += peso;
+                    for k in 0..4 {
+                        i.soma[k] += soma[k];
+                    }
+                }
+            }
+            None => itens.push(Item { semente: c, peso, miolo, soma, n: peso }),
+        }
+    }
+    itens.sort_by(|a, b| b.peso.total_cmp(&a.peso));
+    let minimo = (w * h) as f64 * 0.00002;
+    let mut paleta: Vec<Cor> = vec![];
+    for it in &itens {
+        if !paleta.is_empty() && it.peso < minimo.max(3.0) {
+            continue;
+        }
+        let c = it.soma.map(|v| (v / it.n) as f32);
+        // Tom intermediário sem miolo de verdade é resto de serrilhado.
+        if it.miolo < 0.25 * it.peso.max(1.0) || it.miolo < 6.0 {
+            let mistura = (0..paleta.len()).any(|a| {
+                (0..a).any(|b| {
+                    let (r, t) = residuo_mistura(c, paleta[a], paleta[b]);
+                    r < 0.06 && t > 0.04 && t < 0.96
+                })
+            });
+            if mistura {
+                continue;
+            }
+        }
+        paleta.push(c);
+        if op.max_cores > 0 && paleta.len() >= op.max_cores || paleta.len() >= 256 {
+            break;
+        }
+    }
+    if paleta.is_empty() {
+        paleta.push(img.px[0]);
+    }
+    let perto = |p: Cor| {
+        let mut m = (f32::MAX, 0usize);
+        for (i, &c) in paleta.iter().enumerate() {
+            let d = dist(p, c);
+            if d < m.0 {
+                m = (d, i);
+            }
+        }
+        m
+    };
+    let mut mapa = vec![NADA; w * h];
+    for i in 0..w * h {
+        if tipo[i] > 0 {
+            let (d, k) = perto(img.px[i]);
+            if tipo[i] == 2 || d < op.juntar {
+                mapa[i] = k as u16;
+            }
+        }
+    }
+    let sementes = mapa.clone();
+    // Serrilhado: só vale mistura de cores que existem ali perto.
+    for y in 0..h as i32 {
+        for x in 0..w as i32 {
+            let i = y as usize * w + x as usize;
+            if mapa[i] != NADA {
+                continue;
+            }
+            let p = img.px[i];
+            let mut cand: Vec<(u16, f32)> = vec![];
+            for r in [1i32, 2, 3] {
+                for dy in -r..=r {
+                    for dx in -r..=r {
+                        if dx.abs().max(dy.abs()) != r {
+                            continue;
+                        }
+                        let (nx, ny) = (x + dx, y + dy);
+                        if nx < 0 || ny < 0 || nx >= w as i32 || ny >= h as i32 {
+                            continue;
+                        }
+                        let s = sementes[ny as usize * w + nx as usize];
+                        if s != NADA && !cand.iter().any(|c| c.0 == s) {
+                            cand.push((s, ((dx * dx + dy * dy) as f32).sqrt()));
+                        }
+                    }
+                }
+                if r >= 2 && cand.len() >= 2 {
+                    break;
+                }
+            }
+            mapa[i] = match cand.len() {
+                0 => perto(p).1 as u16,
+                1 => {
+                    let (d, k) = perto(p);
+                    if d < 0.5 * dist(p, paleta[cand[0].0 as usize]) { k as u16 } else { cand[0].0 }
+                }
+                _ => {
+                    let mut m = (f32::MAX, cand[0].0);
+                    for a in 0..cand.len() {
+                        for b in 0..a {
+                            let (ca, cb) = (paleta[cand[a].0 as usize], paleta[cand[b].0 as usize]);
+                            let (r, t) = residuo_mistura(p, ca, cb);
+                            let custo = r + 0.01 * (cand[a].1 + cand[b].1);
+                            if custo < m.0 {
+                                m = (custo, if t >= 0.5 { cand[a].0 } else { cand[b].0 });
+                            }
+                        }
+                    }
+                    m.1
+                }
+            };
+        }
+    }
+    Rotulos { paleta, mapa }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn borda_preto_branco_nao_vira_cinza() {
+        // metade preta, metade branca, coluna de serrilhado cinza e um quadrado cinza legítimo longe dali
+        let (w, h) = (60, 40);
+        let mut b = vec![];
+        for y in 0..h {
+            for x in 0..w {
+                let v = if (45..55).contains(&x) && (10..30).contains(&y) { 128 } else if x < 20 { 0 } else if x == 20 { 128 } else { 255 };
+                b.extend([v, v, v, 255u8]);
+            }
+        }
+        let r = rotular(&Imagem::de_rgba(w, h, &b), &OpcoesCor::default());
+        assert_eq!(r.paleta.len(), 3);
+        let cinza = r.mapa[20 * w + 50];
+        assert!((0..h).all(|y| r.mapa[y * w + 20] != cinza));
+    }
+
+    #[test]
+    fn linha_fina_mantem_a_cor() {
+        let (w, h) = (40, 40);
+        let mut b = vec![];
+        for _ in 0..h {
+            for x in 0..w {
+                let v = if x == 20 { 0 } else { 255 };
+                b.extend([v, v, v, 255u8]);
+            }
+        }
+        let r = rotular(&Imagem::de_rgba(w, h, &b), &OpcoesCor::default());
+        assert_eq!(r.paleta.len(), 2);
+        assert_ne!(r.mapa[20 * w + 20], r.mapa[20 * w + 5]);
+    }
+}

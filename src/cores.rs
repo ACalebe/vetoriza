@@ -121,6 +121,8 @@ pub fn limpar(img: &Imagem) -> Imagem {
 pub struct Rotulos {
     pub paleta: Vec<Cor>,
     pub mapa: Vec<u16>,
+    /// Composição de cada pixel: (cor a, cor b, quanto de a).
+    pub partes: Vec<(u16, u16, f32)>,
 }
 
 const NADA: u16 = u16::MAX;
@@ -187,9 +189,11 @@ pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
     let mut itens: Vec<Item> = vec![];
     for (_, (peso, miolo, soma)) in grupos {
         let c = soma.map(|s| (s / peso) as f32);
+        // Tom próximo com área chapada própria é cor de verdade, mesmo em JPG.
+        let raio = if op.sujo && op.juntar == 0.0 && miolo > (w * h) as f64 * 0.003 { 0.055 } else { juntar };
         match itens
             .iter_mut()
-            .filter(|i| dist(i.semente, c) < juntar)
+            .filter(|i| dist(i.semente, c) < raio)
             .min_by(|a, b| dist(a.semente, c).total_cmp(&dist(b.semente, c)))
         {
             Some(i) => {
@@ -254,6 +258,7 @@ pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
         }
     }
     let sementes = mapa.clone();
+    let mut partes: Vec<(u16, u16, f32)> = mapa.iter().map(|&c| (c, c, 1.0)).collect();
     // Serrilhado: só vale mistura de cores que existem ali perto.
     for y in 0..h as i32 {
         for x in 0..w as i32 {
@@ -283,6 +288,18 @@ pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
                     break;
                 }
             }
+            if cand.len() < 2 {
+                // linha tão fina que nunca chega à cor cheia: procura a mistura com qualquer cor da paleta
+                let a = cand.first().map_or(perto(p).1 as u16, |c| c.0);
+                let mut m = (f32::MAX, (a, a, 1.0));
+                for b in 0..paleta.len() as u16 {
+                    if b != a {
+                        let (r, t) = residuo_mistura(p, paleta[a as usize], paleta[b as usize]);
+                        if r < m.0 { m = (r, (a, b, t)) }
+                    }
+                }
+                partes[i] = m.1;
+            }
             mapa[i] = match cand.len() {
                 0 => perto(p).1 as u16,
                 1 => {
@@ -298,6 +315,7 @@ pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
                             let custo = r + 0.01 * (cand[a].1 + cand[b].1);
                             if custo < m.0 {
                                 m = (custo, if t >= 0.5 { cand[a].0 } else { cand[b].0 });
+                                partes[i] = (cand[a].0, cand[b].0, t);
                             }
                         }
                     }
@@ -306,7 +324,21 @@ pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
             };
         }
     }
-    Rotulos { paleta, mapa }
+    Rotulos { paleta, mapa, partes }
+}
+
+/// Amplia a quantidade de cada cor, e não a imagem: assim não nasce tom intermediário.
+pub fn ampliar(rot: &Rotulos, w: usize, h: usize, k: usize) -> (Rotulos, Vec<Vec<f32>>) {
+    use image::{ImageBuffer, Luma, imageops};
+    let camadas: Vec<Vec<f32>> = (0..rot.paleta.len() as u16)
+        .map(|c| {
+            let v: Vec<f32> = rot.partes.iter().map(|&(a, b, t)| if a == c && b == c { 1.0 } else if a == c { t } else if b == c { 1.0 - t } else { 0.0 }).collect();
+            let im: ImageBuffer<Luma<f32>, _> = ImageBuffer::from_raw(w as u32, h as u32, v).unwrap();
+            imageops::resize(&im, (w * k) as u32, (h * k) as u32, imageops::FilterType::CatmullRom).into_raw()
+        })
+        .collect();
+    let mapa = (0..w * h * k * k).map(|i| (0..camadas.len()).max_by(|&a, &b| camadas[a][i].total_cmp(&camadas[b][i])).unwrap() as u16).collect();
+    (Rotulos { paleta: rot.paleta.clone(), mapa, partes: vec![] }, camadas)
 }
 
 #[cfg(test)]

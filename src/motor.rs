@@ -26,36 +26,16 @@ pub struct Resultado {
 
 /// Tenta direto; se reprovar e a imagem for pequena, amplia e tenta de novo. Fica com o melhor.
 pub fn vetorizar(img: &Imagem, op: &Opcoes) -> Result<Resultado, String> {
-    let a = passada(img, op)?;
+    let a = passada(img, op, 1)?;
     if a.nota.aprovado() || img.w.max(img.h) > 640 || op.sem_ampliar {
         return Ok(a);
     }
-    let b = ampliada(img, op, 4)?;
+    let b = passada(img, op, 4)?;
     Ok(if b.nota.aprovado() || b.nota.ruins() * 2 < a.nota.ruins() { b } else { a })
 }
 
-fn ampliada(img: &Imagem, op: &Opcoes, k: usize) -> Result<Resultado, String> {
-    let cru: Vec<f32> = img.px.iter().flatten().copied().collect();
-    let buf = image::Rgba32FImage::from_raw(img.w as u32, img.h as u32, cru).ok_or("imagem inválida")?;
-    let g = image::imageops::resize(&buf, (img.w * k) as u32, (img.h * k) as u32, image::imageops::FilterType::Lanczos3);
-    let px = g.pixels().map(|p| p.0.map(|v| v.clamp(0.0, 1.0))).collect();
-    let grande = Imagem { w: img.w * k, h: img.h * k, px };
-    let mut op = op.clone();
-    op.cor.sujo = true;
-    op.tol = 0.35 * k as f64;
-    op.cisco = 3 * k * k;
-    let mut r = passada(&grande, &op)?;
-    // mesmo tamanho do original; as coordenadas internas ficam na escala ampliada
-    let de = format!("width=\"{}\" height=\"{}\" viewBox", grande.w, grande.h);
-    let para = format!("width=\"{}\" height=\"{}\" viewBox", img.w, img.h);
-    r.svg.texto = r.svg.texto.replacen(&de, &para, 1);
-    let fundo = op.sem_fundo.then(|| img.px[0]);
-    r.nota = juiz::comparar(img, &juiz::render(&juiz::abrir(&r.svg.texto)?, img.w, img.h, fundo), cores::esta_sujo(img));
-    r.ampliada = true;
-    Ok(r)
-}
-
-fn passada(img: &Imagem, op: &Opcoes) -> Result<Resultado, String> {
+/// `k` > 1 traça numa grade ampliada k vezes; as coordenadas saem sempre na escala do original.
+fn passada(img: &Imagem, op: &Opcoes, k: usize) -> Result<Resultado, String> {
     let mut op = op.clone();
     op.cor.sujo |= cores::esta_sujo(img);
     let sujo = op.cor.sujo;
@@ -88,9 +68,17 @@ fn passada(img: &Imagem, op: &Opcoes) -> Result<Resultado, String> {
         (img, rot)
     };
     let fundo = if vazado { fundo.map(|_| cor_da_borda(alvo, &rot.mapa)) } else { fundo };
-    let mut mapa = contorno::tracar(alvo, &mut rot, op.cisco, sujo);
+    let pal = rot.paleta.clone();
+    let (gw, gh) = (alvo.w * k, alvo.h * k);
+    let mut mapa = if k == 1 {
+        contorno::tracar(gw, gh, &|i, a, b| cores::cobertura(alvo.px[i], pal[a], pal[b]), &mut rot, op.cisco, sujo, 1)
+    } else {
+        let (r, cam) = cores::ampliar(&rot, alvo.w, alvo.h, k);
+        rot = r;
+        contorno::tracar(gw, gh, &|i, a, b| cam[a][i] / (cam[a][i] + cam[b][i]).max(1e-6), &mut rot, op.cisco * k * k, sujo, k)
+    };
     for p in mapa.arcos.iter_mut().flat_map(|a| &mut a.pts) {
-        *p = [p[0] - m as f64, p[1] - m as f64];
+        *p = [p[0] / k as f64 - m as f64, p[1] / k as f64 - m as f64];
     }
     let mut tol = vec![op.tol; mapa.arcos.len()];
     let mut formas: Vec<_> = mapa.arcos.iter().map(|a| ajuste::ajustar(&a.pts, a.fechado, op.tol, q)).collect();
@@ -129,7 +117,7 @@ fn passada(img: &Imagem, op: &Opcoes) -> Result<Resultado, String> {
             (svg, nota, formas) = (s, n, novas);
         }
     }
-    Ok(Resultado { svg, nota, cores: rot.paleta.len(), sujo, ampliada: false })
+    Ok(Resultado { svg, nota, cores: rot.paleta.len(), sujo, ampliada: k > 1 })
 }
 
 fn cor_da_borda(img: &Imagem, mapa: &[u16]) -> usize {

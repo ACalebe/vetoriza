@@ -1,6 +1,6 @@
 //! Regiões conexas e arcos de fronteira. Cada arco é traçado uma vez só e usado pelos dois vizinhos.
 
-use crate::cores::{Imagem, Rotulos, cobertura};
+use crate::cores::Rotulos;
 
 pub type P = [f64; 2];
 pub const FORA: usize = usize::MAX;
@@ -99,8 +99,8 @@ fn limpar_ciscos(w: usize, h: usize, mapa: &mut [u16], minimo: usize) {
 
 const DIRS: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
 
-pub fn tracar(img: &Imagem, rot: &mut Rotulos, cisco: usize, sujo: bool) -> Mapa {
-    let (w, h) = (img.w, img.h);
+/// `cob(pixel, a, b)`: quanto da cor `a` existe no pixel, em relação a `b`. `k`: quantas vezes a grade foi ampliada.
+pub fn tracar(w: usize, h: usize, cob: &dyn Fn(usize, usize, usize) -> f32, rot: &mut Rotulos, cisco: usize, sujo: bool, k: usize) -> Mapa {
     limpar_ciscos(w, h, &mut rot.mapa, cisco);
     let (id, regioes) = componentes(w, h, &rot.mapa);
     let reg = |x: i32, y: i32| if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 { FORA } else { id[y as usize * w + x as usize] };
@@ -140,12 +140,12 @@ pub fn tracar(img: &Imagem, rot: &mut Rotulos, cisco: usize, sujo: bool) -> Mapa
             return (meio, true);
         }
         let (ie, ir) = (e.1 as usize * w + e.0 as usize, r.1 as usize * w + r.0 as usize);
-        let (ca, cb) = (rot.paleta[rot.mapa[ie] as usize], rot.paleta[rot.mapa[ir] as usize]);
+        let (ca, cb) = (rot.mapa[ie] as usize, rot.mapa[ir] as usize);
         // Soma da cobertura atravessando a borda: posição média exata, se a transição couber em 4 pixels.
         let (nx, ny) = (r.0 - e.0, r.1 - e.1);
         let (ea, rd) = ((e.0 - nx, e.1 - ny), (r.0 + nx, r.1 + ny));
         if reg(ea.0, ea.1) == reg(e.0, e.1) && reg(rd.0, rd.1) == reg(r.0, r.1) {
-            let k = |p: (i32, i32)| cobertura(img.px[p.1 as usize * w + p.0 as usize], ca, cb) as f64;
+            let k = |p: (i32, i32)| cob(p.1 as usize * w + p.0 as usize, ca, cb) as f64;
             let (k0, k1, k2, k3) = (k(ea), k(e), k(r), k(rd));
             let f = if sujo { 0.12 } else { 0.015 };
             if k0 > 1.0 - f && k3 < f {
@@ -153,8 +153,8 @@ pub fn tracar(img: &Imagem, rot: &mut Rotulos, cisco: usize, sujo: bool) -> Mapa
                 return ([meio[0] + nx as f64 * s, meio[1] + ny as f64 * s], true);
             }
         }
-        let ta = (cobertura(img.px[ie], ca, cb) as f64).clamp(0.5, 1.0);
-        let tb = (cobertura(img.px[ir], ca, cb) as f64).clamp(0.0, 0.5);
+        let ta = (cob(ie, ca, cb) as f64).clamp(0.5, 1.0);
+        let tb = (cob(ir, ca, cb) as f64).clamp(0.0, 0.5);
         // distância do centro do pixel esquerdo até a isolinha de 50%
         let s = if ta - tb < 1e-6 { 0.5 } else { (ta - 0.5) / (ta - tb) };
         let c = |p: (i32, i32)| [p.0 as f64 + 0.5, p.1 as f64 + 0.5];
@@ -234,7 +234,7 @@ pub fn tracar(img: &Imagem, rot: &mut Rotulos, cisco: usize, sujo: bool) -> Mapa
             }
         }
     }
-    refinar_juncoes(&mut arcos, &juncoes, w, h);
+    refinar_juncoes(&mut arcos, &juncoes, w, h, k);
 
     // Encadeia arcos em laços, sempre com a região à esquerda.
     let mut saidas: std::collections::HashMap<(usize, usize), Vec<(usize, bool)>> = Default::default();
@@ -280,7 +280,8 @@ pub fn tracar(img: &Imagem, rot: &mut Rotulos, cisco: usize, sujo: bool) -> Mapa
 }
 
 /// A junção real é onde as retas dos arcos se encontram; perto dela o serrilhado mistura três cores.
-fn refinar_juncoes(arcos: &mut [Arco], juncoes: &[(i32, i32)], w: usize, h: usize) {
+fn refinar_juncoes(arcos: &mut [Arco], juncoes: &[(i32, i32)], w: usize, h: usize, esc: usize) {
+    let f = esc as f64;
     let mut em: std::collections::HashMap<usize, Vec<(usize, bool)>> = Default::default();
     for (i, a) in arcos.iter().enumerate() {
         if !a.fechado {
@@ -298,26 +299,40 @@ fn refinar_juncoes(arcos: &mut [Arco], juncoes: &[(i32, i32)], w: usize, h: usiz
             let n = pts.len();
             let it: Vec<P> = (1..n.saturating_sub(1))
                 .map(|k| if inv { pts[n - 1 - k] } else { pts[k] })
-                .filter(|p| (p[0] - v[0]).hypot(p[1] - v[1]) > 1.6)
-                .take(6)
+                .filter(|p| (p[0] - v[0]).hypot(p[1] - v[1]) > 1.6 * f)
+                .step_by(esc)
+                .take(24)
                 .collect();
             if it.len() < 3 {
                 continue;
             }
-            let (c, d) = reta(&it);
+            // quanto mais longa a reta, mais firme a direção; para antes de ela curvar
+            let (c, d) = reta(&it[..it.len().min(6)]);
+            let mut r = (c, d, 1.0);
+            for k in [10, 16, 24] {
+                if it.len() < k {
+                    break;
+                }
+                let (c, d) = reta(&it[..k]);
+                if it[..k].iter().any(|p| (d[0] * (p[1] - c[1]) - d[1] * (p[0] - c[0])).abs() > 0.05 * f) {
+                    break;
+                }
+                r = (c, d, (k as f64 / 6.0).powi(2));
+            }
+            let (c, d, peso) = r;
             let nrm = [-d[1], d[0]];
             let k = nrm[0] * c[0] + nrm[1] * c[1];
-            a11 += nrm[0] * nrm[0];
-            a12 += nrm[0] * nrm[1];
-            a22 += nrm[1] * nrm[1];
-            b1 += nrm[0] * k;
-            b2 += nrm[1] * k;
+            a11 += peso * nrm[0] * nrm[0];
+            a12 += peso * nrm[0] * nrm[1];
+            a22 += peso * nrm[1] * nrm[1];
+            b1 += peso * nrm[0] * k;
+            b2 += peso * nrm[1] * k;
         }
         let det = a11 * a22 - a12 * a12;
         let mut j = v;
         if det > 1e-6 {
             let c = [(b1 * a22 - b2 * a12) / det, (a11 * b2 - a12 * b1) / det];
-            if (c[0] - v[0]).hypot(c[1] - v[1]) < 1.6 {
+            if (c[0] - v[0]).hypot(c[1] - v[1]) < 2.2 * f {
                 j = c;
             }
         }
@@ -332,12 +347,12 @@ fn refinar_juncoes(arcos: &mut [Arco], juncoes: &[(i32, i32)], w: usize, h: usiz
     // pontos colados na junção estão contaminados pela terceira cor
     for a in arcos.iter_mut().filter(|a| !a.fechado) {
         let n = a.pts.len();
-        if n > 8 {
+        if n > 8 * esc {
             let (i, f) = (a.pts[0], a.pts[n - 1]);
             let mut k = 0;
             a.pts.retain(|p| {
                 k += 1;
-                k == 1 || k == n || (p[0] - i[0]).hypot(p[1] - i[1]) > 1.3 && (p[0] - f[0]).hypot(p[1] - f[1]) > 1.3
+                k == 1 || k == n || (p[0] - i[0]).hypot(p[1] - i[1]) > 1.3 * esc as f64 && (p[0] - f[0]).hypot(p[1] - f[1]) > 1.3 * esc as f64
             });
         }
     }
@@ -366,7 +381,7 @@ pub fn reta(p: &[P]) -> (P, P) {
 #[cfg(test)]
 mod testes {
     use super::*;
-    use crate::cores::{OpcoesCor, rotular};
+    use crate::cores::{Imagem, OpcoesCor, cobertura, rotular};
 
     #[test]
     fn borda_subpixel() {
@@ -382,7 +397,8 @@ mod testes {
         }
         let img = Imagem::de_rgba(w, h, &b);
         let mut r = rotular(&img, &OpcoesCor::default());
-        let m = tracar(&img, &mut r, 3, false);
+        let pal = r.paleta.clone();
+        let m = tracar(w, h, &|i, a, b| cobertura(img.px[i], pal[a], pal[b]), &mut r, 3, false, 1);
         assert_eq!(m.regioes.len(), 2);
         let a = m.arcos.iter().find(|a| a.esq != FORA && a.dir != FORA).unwrap();
         let esq = a.pts.iter().filter(|p| p[1] > 14.0 && p[1] < 26.0 && p[0] < 15.0);

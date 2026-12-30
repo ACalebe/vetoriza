@@ -23,7 +23,7 @@ const AJUDA: &str = "vetoriza: logos e ícones em SVG, com poucos pontos
 Opções:
   --sem-fundo      a cor de fundo vira transparente
   --cores N        no máximo N cores
-  --juntar X       distância para tratar duas cores como uma (padrão 0.07)
+  --juntar X       distância para tratar duas cores como uma (padrão 0.07; 0.16 em JPG)
   --tolerancia X   folga da curva em px (padrão 0.35; maior = menos pontos)
   --cisco N        ignora manchas menores que N px (padrão 4)
   --sem-ampliar    não tenta de novo com a imagem ampliada

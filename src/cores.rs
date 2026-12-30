@@ -50,7 +50,7 @@ fn residuo_mistura(p: Cor, a: Cor, b: Cor) -> (f32, f32) {
 
 #[derive(Clone, Debug)]
 pub struct OpcoesCor {
-    /// Distância abaixo da qual duas cores são a mesma.
+    /// Distância abaixo da qual duas cores são a mesma (0 = automático: 0,07 limpa, 0,16 comprimida).
     pub juntar: f32,
     /// Limite de cores na paleta (0 = automático).
     pub max_cores: usize,
@@ -60,7 +60,7 @@ pub struct OpcoesCor {
 
 impl Default for OpcoesCor {
     fn default() -> Self {
-        OpcoesCor { juntar: 0.07, max_cores: 0, sujo: false }
+        OpcoesCor { juntar: 0.0, max_cores: 0, sujo: false }
     }
 }
 
@@ -110,7 +110,7 @@ const NADA: u16 = u16::MAX;
 
 pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
     let (w, h) = (img.w, img.h);
-    let (liso, juntar) = if op.sujo { (0.11, op.juntar.max(0.16)) } else { (0.045, op.juntar) };
+    let (liso, juntar) = if op.sujo { (0.11, if op.juntar > 0.0 { op.juntar } else { 0.16 }) } else { (0.045, if op.juntar > 0.0 { op.juntar } else { 0.07 }) };
     let em = |x: i32, y: i32| img.px[y.clamp(0, h as i32 - 1) as usize * w + x.clamp(0, w as i32 - 1) as usize];
     // 2 = miolo chapado, 1 = estável (linha fina), 0 = transição de serrilhado
     let mut tipo = vec![0u8; w * h];

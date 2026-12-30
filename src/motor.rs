@@ -66,9 +66,31 @@ fn passada(img: &Imagem, op: &Opcoes) -> Result<Resultado, String> {
         op.tol = op.tol.max(0.65);
         op.cisco = op.cisco.max(16);
     }
-    let mut rot = cores::rotular(img, &op.cor);
+    let rot = cores::rotular(img, &op.cor);
     let fundo = op.sem_fundo.then(|| cor_da_borda(img, &rot.mapa));
-    let mapa = contorno::tracar(img, &mut rot, op.cisco, sujo);
+    // Fundo transparente: margem para a forma cortada rente ter borda de verdade em todos os lados.
+    let (w, h) = (img.w, img.h);
+    let na_borda = (0..w).flat_map(|x| [x, (h - 1) * w + x]).chain((0..h).flat_map(|y| [y * w, y * w + w - 1]));
+    let vazado = na_borda.map(|i| img.px[i][3]).any(|a| a < 0.98);
+    let m = if vazado { 4 } else { 0 };
+    let com_margem;
+    let (alvo, mut rot) = if vazado {
+        let mut px = vec![[0.0; 4]; (w + 2 * m) * (h + 2 * m)];
+        for y in 0..h {
+            let d = (y + m) * (w + 2 * m) + m;
+            px[d..d + w].copy_from_slice(&img.px[y * w..(y + 1) * w]);
+        }
+        com_margem = Imagem { w: w + 2 * m, h: h + 2 * m, px };
+        let rot = cores::rotular(&com_margem, &op.cor);
+        (&com_margem, rot)
+    } else {
+        (img, rot)
+    };
+    let fundo = if vazado { fundo.map(|_| cor_da_borda(alvo, &rot.mapa)) } else { fundo };
+    let mut mapa = contorno::tracar(alvo, &mut rot, op.cisco, sujo);
+    for p in mapa.arcos.iter_mut().flat_map(|a| &mut a.pts) {
+        *p = [p[0] - m as f64, p[1] - m as f64];
+    }
     let mut tol = vec![op.tol; mapa.arcos.len()];
     let mut formas: Vec<_> = mapa.arcos.iter().map(|a| ajuste::ajustar(&a.pts, a.fechado, op.tol, q)).collect();
     let cor_fundo = fundo.map(|f| rot.paleta[f]);
@@ -134,6 +156,12 @@ mod testes {
         let r = volta(&format!("{C}<path d='M20 20H180V180H20Z'/><circle cx='100' cy='100' r='40' fill='#f00'/></svg>"));
         assert_eq!((r.svg.formas, r.svg.pontos), (2, 8), "{}", r.svg.texto);
         assert!(r.svg.texto.contains("<circle") && r.nota.aprovado());
+    }
+
+    #[test]
+    fn triangulo_rente_a_borda_tem_tres_nos() {
+        let r = volta(&format!("{C}<path d='M100 13.4L200 186.6H0Z'/></svg>"));
+        assert_eq!(r.svg.pontos, 3, "{}", r.svg.texto);
     }
 
     #[test]

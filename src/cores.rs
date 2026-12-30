@@ -56,24 +56,57 @@ pub struct OpcoesCor {
     pub max_cores: usize,
     /// Imagem com sujeira de compressão (JPG, WebP com perda).
     pub sujo: bool,
+    /// Redimensionada: ondulação só junto das bordas.
+    pub halo: bool,
 }
 
 impl Default for OpcoesCor {
     fn default() -> Self {
-        OpcoesCor { juntar: 0.0, max_cores: 0, sujo: false }
+        OpcoesCor { juntar: 0.0, max_cores: 0, sujo: false, halo: false }
     }
 }
 
-/// Arte limpa quase não tem variação minúscula entre vizinhos; JPG enche o entorno das bordas com ela.
-pub fn esta_sujo(img: &Imagem) -> bool {
-    let (mut leve, mut forte) = (0usize, 0usize);
-    for y in 0..img.h {
-        for x in 1..img.w {
-            let d = dist(img.px[y * img.w + x], img.px[y * img.w + x - 1]);
-            if d > 0.003 && d < 0.04 { leve += 1 } else if d > 0.15 { forte += 1 }
+#[derive(Clone, Copy, PartialEq, PartialOrd, Debug, Default)]
+pub enum Sujeira {
+    #[default]
+    Limpa,
+    /// Ondulação colada nas bordas, deixada por redimensionamento.
+    Halo,
+    /// Chiado de compressão, que se espalha para longe das bordas.
+    Chiado,
+}
+
+pub fn sujeira(img: &Imagem) -> Sujeira {
+    let (w, h) = (img.w, img.h);
+    let (mut leve, mut forte, mut bordas) = (0usize, 0usize, 0usize);
+    let mut perto = vec![false; w * h];
+    let mut fraco = vec![false; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            let dx = if x + 1 < w { dist(img.px[i], img.px[i + 1]) } else { 0.0 };
+            let dy = if y + 1 < h { dist(img.px[i], img.px[i + w]) } else { 0.0 };
+            if dx > 0.003 && dx < 0.04 { leve += 1 } else if dx > 0.15 { forte += 1 }
+            fraco[i] = dx > 0.003;
+            if dx > 0.06 || dy > 0.06 {
+                bordas += 1;
+                for ny in y.saturating_sub(4)..(y + 5).min(h) {
+                    perto[ny * w + x.saturating_sub(4)..ny * w + (x + 5).min(w)].fill(true);
+                }
+            }
         }
     }
-    leve as f64 > 1.5 * forte as f64 && leve > img.w + img.h
+    let longe = (0..w * h).filter(|&i| fraco[i] && !perto[i]).count() as f64 / bordas.max(1) as f64;
+    let razao = leve as f64 / forte.max(1) as f64;
+    if leve < (w + h) / 4 {
+        Sujeira::Limpa
+    } else if longe > 0.03 || razao > 1.5 && longe > 0.008 {
+        Sujeira::Chiado
+    } else if razao > 0.9 {
+        Sujeira::Halo
+    } else {
+        Sujeira::Limpa
+    }
 }
 
 const CROMA: f32 = 0.5;
@@ -129,7 +162,7 @@ const NADA: u16 = u16::MAX;
 
 pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
     let (w, h) = (img.w, img.h);
-    let (liso, juntar) = if op.sujo { (0.11, if op.juntar > 0.0 { op.juntar } else { 0.16 }) } else { (0.045, if op.juntar > 0.0 { op.juntar } else { 0.07 }) };
+    let (liso, juntar) = if op.sujo { (0.11, if op.juntar > 0.0 { op.juntar } else { 0.16 }) } else { (if op.halo { 0.07 } else { 0.045 }, if op.juntar > 0.0 { op.juntar } else if op.halo { 0.11 } else { 0.07 }) };
     let em = |x: i32, y: i32| img.px[y.clamp(0, h as i32 - 1) as usize * w + x.clamp(0, w as i32 - 1) as usize];
     // 2 = miolo chapado, 1 = estável (linha fina), 0 = transição de serrilhado
     let mut tipo = vec![0u8; w * h];

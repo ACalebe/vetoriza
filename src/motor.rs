@@ -8,11 +8,13 @@ pub struct Opcoes {
     pub cisco: usize,
     pub sem_fundo: bool,
     pub sem_ampliar: bool,
+    /// Força a grade ampliada (0 = decide sozinho).
+    pub ampliar: usize,
 }
 
 impl Default for Opcoes {
     fn default() -> Self {
-        Opcoes { cor: OpcoesCor::default(), tol: 0.35, cisco: 4, sem_fundo: false, sem_ampliar: false }
+        Opcoes { cor: OpcoesCor::default(), tol: 0.0, cisco: 4, sem_fundo: false, sem_ampliar: false, ampliar: 0 }
     }
 }
 
@@ -26,6 +28,9 @@ pub struct Resultado {
 
 /// Tenta direto; se reprovar e a imagem for pequena, amplia e tenta de novo. Fica com o melhor.
 pub fn vetorizar(img: &Imagem, op: &Opcoes) -> Result<Resultado, String> {
+    if op.ampliar > 1 {
+        return passada(img, op, op.ampliar);
+    }
     let a = passada(img, op, 1)?;
     if a.nota.aprovado() || img.w.max(img.h) > 640 || op.sem_ampliar {
         return Ok(a);
@@ -37,14 +42,20 @@ pub fn vetorizar(img: &Imagem, op: &Opcoes) -> Result<Resultado, String> {
 /// `k` > 1 traça numa grade ampliada k vezes; as coordenadas saem sempre na escala do original.
 fn passada(img: &Imagem, op: &Opcoes, k: usize) -> Result<Resultado, String> {
     let mut op = op.clone();
-    op.cor.sujo |= cores::esta_sujo(img);
+    let nivel = cores::sujeira(img);
+    op.cor.sujo |= nivel == cores::Sujeira::Chiado;
+    op.cor.halo = nivel == cores::Sujeira::Halo;
     let sujo = op.cor.sujo;
     let original = img;
     let limpa;
     let img = if sujo { limpa = cores::em_brilho(&cores::limpar(img)); &limpa } else { img };
-    let q = if sujo { 4.0 } else { 1.0 };
+    let q = if sujo { 4.0 } else if op.cor.halo { 1.6 } else { 1.0 };
+    if op.tol <= 0.0 {
+        // imagem pequena será vista ampliada: meio pixel ali aparece mais
+        let porte = (img.w.max(img.h) as f64 / 1000.0).clamp(0.55, 1.0);
+        op.tol = if sujo { 0.65 } else { 0.35 } * porte;
+    }
     if sujo {
-        op.tol = op.tol.max(0.65);
         op.cisco = op.cisco.max(16);
     }
     let rot = cores::rotular(img, &op.cor);

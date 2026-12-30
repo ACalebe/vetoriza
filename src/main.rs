@@ -24,8 +24,9 @@ Opções:
   --sem-fundo      a cor de fundo vira transparente
   --cores N        no máximo N cores
   --juntar X       distância para tratar duas cores como uma (padrão 0.07; 0.16 em JPG)
-  --tolerancia X   folga da curva em px (padrão 0.35; maior = menos pontos)
+  --tolerancia X   folga da curva em px (padrão 0.35; 0.65 em JPG; maior = menos pontos)
   --cisco N        ignora manchas menores que N px (padrão 4)
+  --ampliar K      traça numa grade K vezes maior (2 a 4; ajuda linha fina)
   --sem-ampliar    não tenta de novo com a imagem ampliada
   --nucleos N      imagens em paralelo (padrão: todos)";
 
@@ -55,6 +56,7 @@ fn rodar() -> Result<(), String> {
             "-o" => saida = v()?.into(),
             "--sem-fundo" => op.sem_fundo = true,
             "--estrago" => estrago = v()?,
+            "--ampliar" => op.ampliar = num(v()?)?,
             "--sem-ampliar" => op.sem_ampliar = true,
             "--cores" => op.cor.max_cores = num(v()?)?,
             "--juntar" => op.cor.juntar = num(v()?)?,
@@ -151,7 +153,7 @@ fn julgar(orig: &Path, svg: &Path) -> Result<(), String> {
     let t = juiz::abrir(&std::fs::read_to_string(svg).map_err(|e| e.to_string())?)?;
     // original opaco e vetor sem fundo: compara sobre a cor do canto
     let fundo = (img.px[0][3] > 0.99).then_some(img.px[0]);
-    let n = juiz::comparar(&img, &juiz::render(&t, img.w, img.h, fundo), cores::esta_sujo(&img));
+    let n = juiz::comparar(&img, &juiz::render(&t, img.w, img.h, fundo), cores::sujeira(&img) == cores::Sujeira::Chiado);
     println!("{}", json!({"aprovado": n.aprovado(), "desvio_px": n.desvio, "pontos": juiz::contar_nos(&t), "manchas": n.manchas.iter().take(12).map(|m| json!([m.0,m.1,m.2,m.3,m.4])).collect::<Vec<_>>()}));
     Ok(())
 }

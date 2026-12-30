@@ -1,65 +1,61 @@
 # vetoriza
 
-Transforma logos e ícones (PNG, JPG, WebP) em SVG fiel e com poucos pontos, em lote.
-Motor em Rust, sem IA paga nem serviço externo: tudo roda na sua máquina.
+**English** · [Português](README.pt-BR.md)
 
-## Instalar
+Turns logos and icons (PNG, JPG, WebP) into faithful SVGs with few points, in batches.
+Written in Rust. No paid AI, no external service: everything runs on your machine.
 
-Precisa do [Rust](https://rustup.rs).
+![Original, vector and points](docs/demo/demo.png)
+
+*Source image, generated vector, and its 28 points.*
+
+## Install
+
+You need [Rust](https://rustup.rs).
 
     git clone https://github.com/ACalebe/vetoriza
     cd vetoriza
     cargo install --path .
 
-## Usar
+## Use
 
-    vetoriza pasta/ -o vetores/           # lote; abra vetores/comparativo.html para conferir
-    vetoriza logo.png -o vetores/ --sem-fundo
-    vetoriza julgar original.png x.svg    # nota de qualquer SVG contra a imagem
-    vetoriza --help                       # todas as opções
+    vetoriza folder/ -o vectors/            # batch; open vectors/comparativo.html to review
+    vetoriza logo.png -o vectors/ --sem-fundo   # transparent background
+    vetoriza julgar original.png x.svg      # score any SVG against an image
+    vetoriza --help                         # all options (in Portuguese for now)
 
-Cada vetor é renderizado e comparado com a imagem. Sai `ok` quando passa e `REVISAR` quando vale olhar.
+Every vector is rendered and compared with the source image. `ok` means it passed; `REVISAR` means take a look.
 
-## Como está
+## Where it stands
 
-Medido com logos oficiais em SVG, fora dos usados para ajustar o motor:
+Measured on official SVG logos that were not used to tune the engine:
 
-| Entrada | Resultado |
+| Input | Result |
 |---|---|
-| PNG limpo | 251 de 273 aprovados |
-| JPG | 60 de 68 bons |
-| Imagem pequena (cerca de 260 px) | 55 de 68 bons |
-| PNG com degradê linear | 17 de 20 aprovados |
+| Clean PNG | 251 of 273 approved |
+| JPG | 60 of 68 good |
+| Small image (about 260 px) | 55 of 68 good |
+| PNG with linear gradient | 17 of 20 approved |
 
-No PNG limpo, a quantidade de pontos fica perto da do SVG oficial.
-Os estragos (JPG, imagem pequena) são simulados; falta medir com mais arquivos do mundo real.
+On clean PNGs the point count is close to the official SVG's.
+JPG and small-image damage is simulated; we still need more real-world files.
 
-## O que falta
+## What is missing
 
-- Degradê radial (hoje vira faixas de cor) e degradê em JPG.
-- Imagem pequena: o vetor pode ser aprovado e ainda mostrar defeito ampliado.
-- Linhas de cerca de 1 px.
-- Simetria exata.
+- Radial gradients (they become color bands today) and gradients in JPG.
+- Small images: a vector can be approved and still show flaws when enlarged.
+- Lines around 1 px wide.
+- Exact symmetry.
 
-Foto e textura não são o alvo.
+Photos and textures are out of scope.
 
-## Usar com o Claude Code
+## Contribute
 
-A skill em `skill/vetorizar` ensina o Claude a rodar o motor e corrigir o que ele reprovar:
+The easiest way to help is to open an issue with a logo that came out badly.
+For code, see [CONTRIBUTING](CONTRIBUTING.md). English and Portuguese are both welcome.
 
-    cp -R skill/vetorizar ~/.claude/skills/
+There is also a [Claude Code](https://claude.com/claude-code) skill in `skill/vetorizar` (in Portuguese).
 
-## Desenvolver
+## License
 
-Etapas: `cores` + `degrade` → `contorno` → `ajuste` → `montagem` → `juiz`, coordenadas por `motor`.
-
-As medições usam uma pasta de SVGs como verdade, além do ImageMagick e do Potrace:
-
-    export GABARITO=/caminho/para/svgs
-    cargo test --release
-    ./placar.sh r9 1/16        # limpo + jpg, zap, print, peq, gif, medidos contra o logo limpo
-    python3 dif.py r8 r9       # quem melhorou e quem piorou
-    ./comparar.sh 1/16 "peq" "" "--tolerancia 0.2"
-
-Uma mudança só fica se nenhum tipo regredir. Fatias já usadas para ajustar, a evitar na validação:
-0/8, 1/16 e, em degradê, 0/9.
+[MIT](LICENSE)

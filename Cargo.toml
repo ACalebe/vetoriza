@@ -2,6 +2,9 @@
 name = "vetoriza"
 version = "0.1.0"
 edition = "2024"
+description = "Logos and icons to faithful SVGs with few points"
+license = "MIT"
+repository = "https://github.com/ACalebe/vetoriza"
 
 [dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }

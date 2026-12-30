@@ -1,0 +1,23 @@
+name: Bad result / Resultado ruim
+description: A logo that came out wrong / Um logo que saiu errado
+labels: [bad-result]
+body:
+  - type: markdown
+    attributes:
+      value: "This page is public: only send images you may share. / Esta página é pública: só envie imagem que você possa divulgar."
+  - type: textarea
+    id: image
+    attributes:
+      label: Original image / Imagem original
+      description: Drag it here, zipped if possible, since GitHub may recompress images. / Arraste aqui, de preferência em .zip.
+    validations: {required: true}
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is wrong? / O que saiu errado?
+    validations: {required: true}
+  - type: input
+    id: command
+    attributes:
+      label: Command used / Comando usado
+      placeholder: vetoriza logo.png -o out

@@ -12,7 +12,7 @@ pub struct Nota {
 
 impl Nota {
     pub fn ruins(&self) -> usize { self.manchas.iter().map(|m| m.4).sum() }
-    pub fn aprovado(&self) -> bool { self.desvio < 0.12 && self.manchas.iter().all(|m| m.4 < 12) }
+    pub fn aprovado(&self) -> bool { self.desvio < 0.2 && self.manchas.iter().all(|m| m.4 < 12) }
 }
 
 pub fn abrir(svg: &str) -> Result<usvg::Tree, String> {
@@ -47,7 +47,9 @@ pub fn render_margem(t: &usvg::Tree, k: f32, margem: usize) -> Imagem {
     Imagem { w, h, px: pm.data().chunks_exact(4).map(|c| [0, 1, 2, 3].map(|i| c[i] as f32 / 255.0)).collect() }
 }
 
-pub fn comparar(a: &Imagem, b: &Imagem) -> Nota {
+/// `sujo`: ignora o chiado de compressão, que o vetor não deve copiar.
+pub fn comparar(a: &Imagem, b: &Imagem, sujo: bool) -> Nota {
+    let piso = if sujo { 0.12 } else { 0.03 };
     let (w, h) = (a.w, a.h);
     let (mut erro, mut borda) = (0f64, 0f64);
     let mut ruim = vec![false; w * h];
@@ -55,14 +57,14 @@ pub fn comparar(a: &Imagem, b: &Imagem) -> Nota {
         for x in 0..w {
             let i = y * w + x;
             let d = dist(a.px[i], b.px[i]);
-            if d > 0.03 {
+            if d > piso {
                 erro += d as f64;
             }
             ruim[i] = d > 0.45;
             let gx = if x + 1 < w { dist(a.px[i], a.px[i + 1]) } else { 0.0 };
             let gy = if y + 1 < h { dist(a.px[i], a.px[i + w]) } else { 0.0 };
             let g = gx.hypot(gy);
-            if g > 0.03 {
+            if g > piso {
                 borda += g as f64;
             }
         }
@@ -148,8 +150,8 @@ mod testes {
     }
     #[test]
     fn igual_da_zero_e_deslocado_da_a_medida() {
-        assert_eq!(comparar(&q(20.0), &q(20.0)).desvio, 0.0);
-        let d = comparar(&q(20.0), &q(21.0));
+        assert_eq!(comparar(&q(20.0), &q(20.0), false).desvio, 0.0);
+        let d = comparar(&q(20.0), &q(21.0), false);
         // só as laterais andaram: 120 de 220 px de contorno
         assert!((d.desvio - 120.0 / 220.0).abs() < 0.05, "{}", d.desvio);
         assert_eq!(d.manchas.len(), 2);

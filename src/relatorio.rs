@@ -6,7 +6,7 @@ pub fn linha(nome: &str, arquivo: &str, original: &str, r: &Resultado, ms: u128)
     json!({
         "nome": nome, "svg": arquivo, "original": original, "aprovado": r.nota.aprovado(),
         "desvio_px": (r.nota.desvio * 1000.0).round() / 1000.0, "pontos": r.svg.pontos, "formas": r.svg.formas,
-        "cores": r.cores, "ms": ms as u64,
+        "cores": r.cores, "comprimida": r.sujo, "ampliada": r.ampliada, "ms": ms as u64,
         "manchas": r.nota.manchas.iter().take(8).map(|m| json!([m.0, m.1, m.2, m.3, m.4])).collect::<Vec<_>>(),
     })
 }

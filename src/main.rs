@@ -17,7 +17,7 @@ const AJUDA: &str = "vetoriza: logos e ícones em SVG, com poucos pontos
 
   vetoriza <pasta ou imagens...> [-o saida] [opções]
   vetoriza julgar <original> <vetor.svg>
-  vetoriza png <vetor.svg> <saida.png>
+  vetoriza png <vetor.svg> <saida.png> [--lado N]
   vetoriza gabarito <pasta de svgs> [-o saida] [--lado 1000] [--max N] [--fatia i/n]
 
 Opções:
@@ -26,6 +26,7 @@ Opções:
   --juntar X       distância para tratar duas cores como uma (padrão 0.07)
   --tolerancia X   folga da curva em px (padrão 0.35; maior = menos pontos)
   --cisco N        ignora manchas menores que N px (padrão 4)
+  --sem-ampliar    não tenta de novo com a imagem ampliada
   --nucleos N      imagens em paralelo (padrão: todos)";
 
 fn main() {
@@ -43,6 +44,7 @@ fn abrir_imagem(p: &Path) -> Result<Imagem, String> {
 fn rodar() -> Result<(), String> {
     let mut op = Opcoes::default();
     let (mut livres, mut saida, mut lado, mut max, mut fatia) = (vec![], PathBuf::from("vetores"), 1000usize, usize::MAX, (0usize, 1usize));
+    let mut lado_dado = false;
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         let mut v = || it.next().ok_or(format!("{a} precisa de um valor"));
@@ -51,11 +53,12 @@ fn rodar() -> Result<(), String> {
             "-h" | "--help" => { println!("{AJUDA}"); return Ok(()); }
             "-o" => saida = v()?.into(),
             "--sem-fundo" => op.sem_fundo = true,
+            "--sem-ampliar" => op.sem_ampliar = true,
             "--cores" => op.cor.max_cores = num(v()?)?,
             "--juntar" => op.cor.juntar = num(v()?)?,
             "--tolerancia" => op.tol = num(v()?)?,
             "--cisco" => op.cisco = num(v()?)?,
-            "--lado" => lado = num(v()?)?,
+            "--lado" => { lado = num(v()?)?; lado_dado = true; }
             "--max" => max = num(v()?)?,
             "--fatia" => { let s = v()?; let (a, b) = s.split_once('/').ok_or("use i/n")?; fatia = (num(a.into())?, num(b.into())?); }
             "--nucleos" => rayon::ThreadPoolBuilder::new().num_threads(num(v()?)?).build_global().map_err(|e| e.to_string())?,
@@ -68,7 +71,9 @@ fn rodar() -> Result<(), String> {
         Some("julgar") if livres.len() == 3 => julgar(Path::new(&livres[1]), Path::new(&livres[2])),
         Some("png") if livres.len() == 3 => {
             let t = juiz::abrir(&std::fs::read_to_string(&livres[1]).map_err(|e| e.to_string())?)?;
-            let i = juiz::render_margem(&t, 1.0, 0);
+            let z = t.size();
+            let k = if lado_dado { lado as f32 / z.width().max(z.height()) } else { 1.0 };
+            let i = juiz::render_margem(&t, k, 0);
             let b: Vec<u8> = i.px.iter().flat_map(|p| { let a = p[3].max(1e-6); [p[0] / a, p[1] / a, p[2] / a, p[3]].map(|v| (v * 255.0).round().min(255.0) as u8) }).collect();
             image::save_buffer(&livres[2], &b, i.w as u32, i.h as u32, image::ColorType::Rgba8).map_err(|e| e.to_string())
         }
@@ -144,7 +149,7 @@ fn julgar(orig: &Path, svg: &Path) -> Result<(), String> {
     let t = juiz::abrir(&std::fs::read_to_string(svg).map_err(|e| e.to_string())?)?;
     // original opaco e vetor sem fundo: compara sobre a cor do canto
     let fundo = (img.px[0][3] > 0.99).then_some(img.px[0]);
-    let n = juiz::comparar(&img, &juiz::render(&t, img.w, img.h, fundo));
+    let n = juiz::comparar(&img, &juiz::render(&t, img.w, img.h, fundo), cores::esta_sujo(&img));
     println!("{}", json!({"aprovado": n.aprovado(), "desvio_px": n.desvio, "pontos": juiz::contar_nos(&t), "manchas": n.manchas.iter().take(12).map(|m| json!([m.0,m.1,m.2,m.3,m.4])).collect::<Vec<_>>()}));
     Ok(())
 }
@@ -180,7 +185,7 @@ fn potrace(img: &Imagem, dir: &Path, nome: &str) -> Option<(usize, f64)> {
     let _ = std::fs::remove_file(&e);
     let hexa = format!("#{:02x}{:02x}{:02x}", (cor[0] * 255.) as u8, (cor[1] * 255.) as u8, (cor[2] * 255.) as u8);
     let t = juiz::abrir(&std::fs::read_to_string(&s).ok().filter(|_| ok)?.replace("#000000", &hexa)).ok()?;
-    Some((juiz::contar_nos(&t), juiz::comparar(img, &juiz::render(&t, img.w, img.h, None)).desvio))
+    Some((juiz::contar_nos(&t), juiz::comparar(img, &juiz::render(&t, img.w, img.h, None), false).desvio))
 }
 
 fn gabarito(pasta: &Path, saida: &Path, lado: usize, max: usize, fatia: (usize, usize), op: &Opcoes) -> Result<(), String> {

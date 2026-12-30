@@ -15,6 +15,7 @@ pub enum Forma {
     Elipse { c: P, rx: f64, ry: f64, ang: f64 },
 }
 
+#[cfg(test)]
 impl Forma {
     pub fn pontos(&self) -> usize {
         match self {
@@ -124,7 +125,7 @@ struct Canto {
     forca: f64,
 }
 
-fn cantos(t: &Traco) -> Vec<Canto> {
+fn cantos(t: &Traco, q: f64) -> Vec<Canto> {
     let mut achados: Vec<Canto> = vec![];
     let total = t.total();
     for i in 0..t.p.len() {
@@ -151,7 +152,7 @@ fn cantos(t: &Traco) -> Vec<Canto> {
             let res = |v: &[(f64, P)], c: P, d: P| v.iter().map(|x| cruz(d, sub(x.1, c)).abs()).fold(0.0, f64::max);
             let torto = res(&e, ce, de).max(res(&d, cd, dd));
             let permitido = 0.3 + 0.5 / meia.tan().max(0.12);
-            if torto > 0.035 {
+            if torto > 0.035 * q {
                 // Lados curvos: num canto de verdade o ângulo sobrevive à extrapolação; numa curva lisa, some.
                 match cruzar_curvas(&e, &d) {
                     Some((q, a)) if l > 4.0 && a > 0.4 && torto < 0.6 && nor(sub(q, v)) < 1.0 => v = q,
@@ -313,6 +314,11 @@ fn cubica(pts: &[P], a: P, ta: Option<P>, b: P, tb: Option<P>) -> Option<(P, P, 
             break;
         }
     }
+    // Curva mais comprida que o contorno deu uma volta extra: passa pelos pontos, mas inventa área.
+    let comprimento: f64 = (0..32).map(|i| nor(sub(bez(&c, (i + 1) as f64 / 32.0), bez(&c, i as f64 / 32.0)))).sum();
+    if comprimento > 1.12 * tot + 1.0 {
+        return None;
+    }
     if passo > 1 && maxd < 1.5 {
         // confere todos os pontos, não só a amostra: um canto curto pode caber entre duas amostras
         let pol: Vec<P> = (0..=96).map(|i| bez(&c, i as f64 / 96.0)).collect();
@@ -348,13 +354,13 @@ struct Reto {
     d: P,
 }
 
-fn trechos_retos(t: &Traco) -> Vec<Reto> {
+fn trechos_retos(t: &Traco, sj: f64) -> Vec<Reto> {
     let (p, s, n) = (t.p, &t.s, t.p.len());
-    const RES: f64 = 0.05;
+    let folga = 0.05 * sj;
     let mut v: Vec<Reto> = vec![];
     let serve = |i: usize, j: usize| {
         let (c, d) = reta(&p[i..j]);
-        if p[i..j].iter().any(|q| cruz(d, sub(*q, c)).abs() > RES) {
+        if p[i..j].iter().any(|q| cruz(d, sub(*q, c)).abs() > folga) {
             return None;
         }
         // giro ao longo do trecho, pela curvatura da parábola ajustada: arco de círculo grande não passa
@@ -371,11 +377,11 @@ fn trechos_retos(t: &Traco) -> Vec<Reto> {
             }
         }
         let k = resolver(m, b)?;
-        ((2.0 * k[2] / l).abs() * 2.0 < if l < 30.0 { 0.006 } else { 0.012 }).then_some((c, d))
+        ((2.0 * k[2] / l).abs() * 2.0 < sj * if l < 30.0 { 0.006 } else { 0.012 }).then_some((c, d))
     };
     let mut i = 0;
     while i < n {
-        let mut j = s.partition_point(|&x| x < s[i] + 12.0);
+        let mut j = s.partition_point(|&x| x < s[i] + 12.0 * sj.sqrt());
         if j >= n {
             break;
         }
@@ -405,7 +411,7 @@ fn trechos_retos(t: &Traco) -> Vec<Reto> {
                 d = uni(d);
             }
         }
-        let fora = |q: P| cruz(d, sub(q, c)).abs() > 0.04;
+        let fora = |q: P| cruz(d, sub(q, c)).abs() > 0.04 * sj;
         let (mut a, mut b) = (i, j - 1);
         while a + 6 < b && fora(p[a]) { a += 1 }
         while a + 6 < b && fora(p[b]) { b -= 1 }
@@ -419,8 +425,8 @@ fn trechos_retos(t: &Traco) -> Vec<Reto> {
                     return 0.0;
                 }
                 let e = cruz(d, sub(p[q as usize], c)).abs();
-                if e > 0.5 {
-                    let (x, y) = (0.04f64.sqrt(), e.sqrt());
+                if e > 0.5 * sj.sqrt() {
+                    let (x, y) = ((0.04 * sj).sqrt(), e.sqrt());
                     return ((s[q as usize] - s[k]).abs() * x / (y - x)).min(0.3 * (s[b] - s[a]));
                 }
             }
@@ -433,7 +439,7 @@ fn trechos_retos(t: &Traco) -> Vec<Reto> {
 }
 
 /// Escolhe os nós de um trecho liso entre `a` e `b`.
-fn trecho(pts: &[P], a: Cand, b: Cand, tol: f64) -> Trecho {
+fn trecho(pts: &[P], a: Cand, b: Cand, tol: f64, q: f64) -> Trecho {
     let n = pts.len();
     if n < 2 {
         return Trecho { nos: vec![a, b], segs: vec![Seg::Reta] };
@@ -450,7 +456,7 @@ fn trecho(pts: &[P], a: Cand, b: Cand, tol: f64) -> Trecho {
             let j = f64::min(j, (s0.min(total - s0) + 1.5).max(2.0));
             if let Some((p, tg, res)) = local(&t.janela(s0, -j, j)) {
                 r = Some((p, tg));
-                if res < 0.06 {
+                if res < 0.06 * q {
                     break;
                 }
             }
@@ -515,7 +521,7 @@ fn trecho(pts: &[P], a: Cand, b: Cand, tol: f64) -> Trecho {
     interno.extend(ext);
     interno.sort_by(|a, b| a.0.total_cmp(&b.0));
     // Trechos de fato retos: nós nas pontas, com a direção exata da reta.
-    let retos = trechos_retos(&t);
+    let retos = trechos_retos(&t, q);
     for r in &retos {
         interno.retain(|c| c.0 < r.a - 2.0 || c.0 > r.b + 2.0);
         for (s0, p) in [(r.a, r.pa), (r.b, r.pb)] {
@@ -601,7 +607,7 @@ fn trecho(pts: &[P], a: Cand, b: Cand, tol: f64) -> Trecho {
     Trecho { nos, segs }
 }
 
-fn elipse(p: &[P]) -> Option<Forma> {
+fn elipse(p: &[P], q: f64) -> Option<Forma> {
     let n = p.len() as f64;
     let c0 = [p.iter().map(|q| q[0]).sum::<f64>() / n, p.iter().map(|q| q[1]).sum::<f64>() / n];
     let esc_ = p.iter().map(|q| nor(sub(*q, c0))).fold(0.0, f64::max);
@@ -637,7 +643,7 @@ fn elipse(p: &[P]) -> Option<Forma> {
         let e: Vec<f64> = p.iter().map(|q| f(*q).abs()).collect();
         let mx = e.iter().copied().fold(0.0, f64::max);
         let rms = (e.iter().map(|x| x * x).sum::<f64>() / n).sqrt();
-        mx < 0.3 && rms < 0.11
+        mx < 0.3 * q.sqrt() && rms < 0.11 * q.sqrt()
     };
     if bom(&|q| nor(sub(q, c)) - r) {
         return Some(Forma::Elipse { c, rx: r, ry: r, ang: 0.0 });
@@ -678,11 +684,18 @@ fn elipse(p: &[P]) -> Option<Forma> {
     bom(&e).then_some(Forma::Elipse { c, rx, ry, ang })
 }
 
-pub fn ajustar(p: &[P], fechado: bool, tol: f64) -> Forma {
+/// `q`: 1 em imagem limpa; maior quanto mais ruído há nos pontos.
+pub fn ajustar(p: &[P], fechado: bool, tol: f64, q: f64) -> Forma {
     let n = p.len();
     if fechado && n >= 8 {
-        if let Some(e) = elipse(p) {
-            return e;
+        if let Some(e) = elipse(p, q) {
+            // fresta em forma de lua também cai sobre um círculo; só a área distingue
+            let area = (0..n).map(|i| cruz(p[i], p[(i + 1) % n])).sum::<f64>().abs() * 0.5;
+            if let Forma::Elipse { rx, ry, .. } = e {
+                if (area / (std::f64::consts::PI * rx * ry) - 1.0).abs() < 0.12 {
+                    return e;
+                }
+            }
         }
     }
     let mut s = vec![0.0];
@@ -691,7 +704,7 @@ pub fn ajustar(p: &[P], fechado: bool, tol: f64) -> Forma {
     }
     let t = Traco { p, s, fechado };
     let total = t.total();
-    let cs = if n >= 6 { cantos(&t) } else { vec![] };
+    let cs = if n >= 6 { cantos(&t, q) } else { vec![] };
     let livre = |p: P| Cand { p, t: None, i: 0, eixo: false };
 
     // (candidato, corte de pontos contaminados, arco)
@@ -712,18 +725,18 @@ pub fn ajustar(p: &[P], fechado: bool, tol: f64) -> Forma {
         quinas.push((c.unwrap_or(livre(p[i])), 0.3, t.s[i]));
         fixas.push(false);
     }
-    let q = quinas.len();
-    let partes = if fechado { q } else { q - 1 };
+    let nq = quinas.len();
+    let partes = if fechado { nq } else { nq - 1 };
     let (mut nos, mut segs, mut fixo, mut usados): (Vec<Cand>, Vec<Seg>, Vec<bool>, Vec<Vec<P>>) = Default::default();
     for k in 0..partes {
-        let (a, b) = (&quinas[k], &quinas[(k + 1) % q]);
+        let (a, b) = (&quinas[k], &quinas[(k + 1) % nq]);
         let mut comp = b.2 - a.2;
         if comp <= 1e-9 {
             comp += total;
         }
         let (ca, cb) = (a.1.min(comp * 0.3), b.1.min(comp * 0.3));
         let pts: Vec<P> = t.janela(a.2, ca, comp - cb).into_iter().map(|x| x.1).collect();
-        let tr = trecho(&pts, a.0, b.0, tol);
+        let tr = trecho(&pts, a.0, b.0, tol, q);
         // pontos de cada segmento, para o acerto fino
         let m = tr.nos.len();
         for i in 0..m - 1 {
@@ -737,7 +750,7 @@ pub fn ajustar(p: &[P], fechado: bool, tol: f64) -> Forma {
         }
     }
     if !fechado {
-        nos.push(quinas[q - 1].0);
+        nos.push(quinas[nq - 1].0);
         fixo.push(true);
     }
     acertar(&mut nos, &mut segs, &fixo, &usados, fechado, tol);
@@ -816,7 +829,7 @@ mod testes {
     #[test]
     fn circulo_vira_primitiva() {
         let p: Vec<P> = (0..200).map(|i| (i as f64 / 200.0 * std::f64::consts::TAU).sin_cos()).map(|(s, c)| [50.0 + 30.0 * c, 50.0 + 30.0 * s]).collect();
-        let Forma::Elipse { c, rx, ry, .. } = ajustar(&p, true, 0.35) else { panic!() };
+        let Forma::Elipse { c, rx, ry, .. } = ajustar(&p, true, 0.35, 1.0) else { panic!() };
         assert!((c[0] - 50.0).abs() < 0.01 && (rx - 30.0).abs() < 0.01 && rx == ry);
     }
 
@@ -827,11 +840,18 @@ mod testes {
         for i in 0..20 { p.push([50.0, 10.5 + i as f64]) }
         for i in 0..40 { p.push([49.5 - i as f64, 30.0]) }
         for i in 0..20 { p.push([10.0, 29.5 - i as f64]) }
-        let f = ajustar(&p, true, 0.35);
+        let f = ajustar(&p, true, 0.35, 1.0);
         let Forma::Caminho { nos, segs, .. } = &f else { panic!() };
         assert_eq!(nos.len(), 4, "{f:?}");
         assert!(segs.iter().all(|s| matches!(s, Seg::Reta)));
         assert!(nos.iter().any(|q| nor(sub(*q, [10.0, 10.0])) < 0.05));
+    }
+
+    #[test]
+    fn lua_fina_nao_vira_circulo() {
+        let arco = |r: f64, i: usize| { let a = i as f64 * 0.05; [50.0 + r * a.cos(), 50.0 + r * a.sin()] };
+        let p: Vec<P> = (0..24).map(|i| arco(20.2, i)).chain((0..24).rev().map(|i| arco(19.8, i))).collect();
+        assert!(matches!(ajustar(&p, true, 0.35, 1.0), Forma::Caminho { .. }));
     }
 
     #[test]
@@ -869,7 +889,7 @@ mod testes {
             let k = nor(sub(b, a)).ceil().max(1.0) as usize;
             for j in 0..k { q.push(som(a, sub(b, a), j as f64 / k as f64)) }
         }
-        let f = ajustar(&q, true, 0.35);
+        let f = ajustar(&q, true, 0.35, 1.0);
         assert!(f.pontos() <= 8, "{} {f:?}", f.pontos());
     }
 }

@@ -7,11 +7,12 @@ pub struct Opcoes {
     pub tol: f64,
     pub cisco: usize,
     pub sem_fundo: bool,
+    pub sem_ampliar: bool,
 }
 
 impl Default for Opcoes {
     fn default() -> Self {
-        Opcoes { cor: OpcoesCor::default(), tol: 0.35, cisco: 4, sem_fundo: false }
+        Opcoes { cor: OpcoesCor::default(), tol: 0.35, cisco: 4, sem_fundo: false, sem_ampliar: false }
     }
 }
 
@@ -19,18 +20,61 @@ pub struct Resultado {
     pub svg: montagem::Svg,
     pub nota: juiz::Nota,
     pub cores: usize,
+    pub sujo: bool,
+    pub ampliada: bool,
 }
 
+/// Tenta direto; se reprovar e a imagem for pequena, amplia e tenta de novo. Fica com o melhor.
 pub fn vetorizar(img: &Imagem, op: &Opcoes) -> Result<Resultado, String> {
+    let a = passada(img, op)?;
+    if a.nota.aprovado() || img.w.max(img.h) > 640 || op.sem_ampliar {
+        return Ok(a);
+    }
+    let b = ampliada(img, op, 4)?;
+    Ok(if b.nota.aprovado() || b.nota.ruins() * 2 < a.nota.ruins() { b } else { a })
+}
+
+fn ampliada(img: &Imagem, op: &Opcoes, k: usize) -> Result<Resultado, String> {
+    let cru: Vec<f32> = img.px.iter().flatten().copied().collect();
+    let buf = image::Rgba32FImage::from_raw(img.w as u32, img.h as u32, cru).ok_or("imagem inválida")?;
+    let g = image::imageops::resize(&buf, (img.w * k) as u32, (img.h * k) as u32, image::imageops::FilterType::Lanczos3);
+    let px = g.pixels().map(|p| p.0.map(|v| v.clamp(0.0, 1.0))).collect();
+    let grande = Imagem { w: img.w * k, h: img.h * k, px };
+    let mut op = op.clone();
+    op.cor.sujo = true;
+    op.tol = 0.35 * k as f64;
+    op.cisco = 3 * k * k;
+    let mut r = passada(&grande, &op)?;
+    // mesmo tamanho do original; as coordenadas internas ficam na escala ampliada
+    let de = format!("width=\"{}\" height=\"{}\" viewBox", grande.w, grande.h);
+    let para = format!("width=\"{}\" height=\"{}\" viewBox", img.w, img.h);
+    r.svg.texto = r.svg.texto.replacen(&de, &para, 1);
+    let fundo = op.sem_fundo.then(|| img.px[0]);
+    r.nota = juiz::comparar(img, &juiz::render(&juiz::abrir(&r.svg.texto)?, img.w, img.h, fundo), cores::esta_sujo(img));
+    r.ampliada = true;
+    Ok(r)
+}
+
+fn passada(img: &Imagem, op: &Opcoes) -> Result<Resultado, String> {
+    let mut op = op.clone();
+    op.cor.sujo |= cores::esta_sujo(img);
+    let sujo = op.cor.sujo;
+    let limpa;
+    let img = if sujo { limpa = cores::limpar(img); &limpa } else { img };
+    let q = if sujo { 4.0 } else { 1.0 };
+    if sujo {
+        op.tol = op.tol.max(0.65);
+        op.cisco = op.cisco.max(16);
+    }
     let mut rot = cores::rotular(img, &op.cor);
     let fundo = op.sem_fundo.then(|| cor_da_borda(img, &rot.mapa));
-    let mapa = contorno::tracar(img, &mut rot, op.cisco);
+    let mapa = contorno::tracar(img, &mut rot, op.cisco, sujo);
     let mut tol = vec![op.tol; mapa.arcos.len()];
-    let mut formas: Vec<_> = mapa.arcos.iter().map(|a| ajuste::ajustar(&a.pts, a.fechado, op.tol)).collect();
+    let mut formas: Vec<_> = mapa.arcos.iter().map(|a| ajuste::ajustar(&a.pts, a.fechado, op.tol, q)).collect();
     let cor_fundo = fundo.map(|f| rot.paleta[f]);
     let avaliar = |formas: &[ajuste::Forma]| -> Result<_, String> {
         let svg = montagem::montar(img.w, img.h, &mapa, formas, &rot.paleta, fundo);
-        let nota = juiz::comparar(img, &juiz::render(&juiz::abrir(&svg.texto)?, img.w, img.h, cor_fundo));
+        let nota = juiz::comparar(img, &juiz::render(&juiz::abrir(&svg.texto)?, img.w, img.h, cor_fundo), sujo);
         Ok((svg, nota))
     };
     let (mut svg, mut nota) = avaliar(&formas)?;
@@ -49,7 +93,7 @@ pub fn vetorizar(img: &Imagem, op: &Opcoes) -> Result<Resultado, String> {
             };
             if a.pts.iter().any(perto) {
                 tol[i] *= 0.55;
-                novas[i] = ajuste::ajustar(&a.pts, a.fechado, tol[i]);
+                novas[i] = ajuste::ajustar(&a.pts, a.fechado, tol[i], q);
                 mexeu = true;
             }
         }
@@ -61,7 +105,7 @@ pub fn vetorizar(img: &Imagem, op: &Opcoes) -> Result<Resultado, String> {
             (svg, nota, formas) = (s, n, novas);
         }
     }
-    Ok(Resultado { svg, nota, cores: rot.paleta.len() })
+    Ok(Resultado { svg, nota, cores: rot.paleta.len(), sujo, ampliada: false })
 }
 
 fn cor_da_borda(img: &Imagem, mapa: &[u16]) -> usize {
@@ -90,6 +134,15 @@ mod testes {
         let r = volta(&format!("{C}<path d='M20 20H180V180H20Z'/><circle cx='100' cy='100' r='40' fill='#f00'/></svg>"));
         assert_eq!((r.svg.formas, r.svg.pontos), (2, 8), "{}", r.svg.texto);
         assert!(r.svg.texto.contains("<circle") && r.nota.aprovado());
+    }
+
+    #[test]
+    fn linha_de_um_pixel_em_imagem_pequena_sobrevive() {
+        let s = format!("{C}<circle cx='100' cy='100' r='70' fill='#6cd' stroke='#000' stroke-width='1.2'/></svg>");
+        let img = juiz::render(&juiz::abrir(&s).unwrap(), 200, 200, None);
+        let r = vetorizar(&img, &Opcoes::default()).unwrap();
+// limite conhecido: linha de ~1 px sobrevive sem sumir, mas ainda gasta muitos pontos
+        assert!(r.nota.desvio < 0.25, "{} pontos, {} px", r.svg.pontos, r.nota.desvio);
     }
 
     #[test]

@@ -54,12 +54,51 @@ pub struct OpcoesCor {
     pub juntar: f32,
     /// Limite de cores na paleta (0 = automático).
     pub max_cores: usize,
+    /// Imagem com sujeira de compressão (JPG, WebP com perda).
+    pub sujo: bool,
 }
 
 impl Default for OpcoesCor {
     fn default() -> Self {
-        OpcoesCor { juntar: 0.07, max_cores: 0 }
+        OpcoesCor { juntar: 0.07, max_cores: 0, sujo: false }
     }
+}
+
+/// Arte limpa quase não tem variação minúscula entre vizinhos; JPG enche o entorno das bordas com ela.
+pub fn esta_sujo(img: &Imagem) -> bool {
+    let (mut leve, mut forte) = (0usize, 0usize);
+    for y in 0..img.h {
+        for x in 1..img.w {
+            let d = dist(img.px[y * img.w + x], img.px[y * img.w + x - 1]);
+            if d > 0.003 && d < 0.04 { leve += 1 } else if d > 0.15 { forte += 1 }
+        }
+    }
+    leve as f64 > 1.5 * forte as f64 && leve > img.w + img.h
+}
+
+/// Mediana 3x3 por canal só onde não há borda forte: tira o chiado sem mover contornos.
+pub fn limpar(img: &Imagem) -> Imagem {
+    let (w, h) = (img.w, img.h);
+    let mut px = img.px.clone();
+    for y in 1..h.saturating_sub(1) {
+        for x in 1..w.saturating_sub(1) {
+            let c = img.px[y * w + x];
+            let mut v = [[0f32; 9]; 4];
+            let mut borda = false;
+            for k in 0..9 {
+                let q = img.px[(y + k / 3 - 1) * w + x + k % 3 - 1];
+                borda |= dist(q, c) > 0.2;
+                for i in 0..4 { v[i][k] = q[i] }
+            }
+            if !borda {
+                for i in 0..4 {
+                    v[i].sort_by(f32::total_cmp);
+                    px[y * w + x][i] = v[i][4];
+                }
+            }
+        }
+    }
+    Imagem { w, h, px }
 }
 
 pub struct Rotulos {
@@ -71,6 +110,7 @@ const NADA: u16 = u16::MAX;
 
 pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
     let (w, h) = (img.w, img.h);
+    let (liso, juntar) = if op.sujo { (0.11, op.juntar.max(0.16)) } else { (0.045, op.juntar) };
     let em = |x: i32, y: i32| img.px[y.clamp(0, h as i32 - 1) as usize * w + x.clamp(0, w as i32 - 1) as usize];
     // 2 = miolo chapado, 1 = estável (linha fina), 0 = transição de serrilhado
     let mut tipo = vec![0u8; w * h];
@@ -82,14 +122,14 @@ pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
                 maior = maior.max(dist(p, em(x + dx, y + dy)));
             }
             let mut t = 2;
-            if maior > 0.045 {
+            if maior > liso {
                 t = 1;
                 for (dx, dy) in [(1, 0), (0, 1), (1, 1), (1, -1)] {
                     let (a, b) = (em(x + dx, y + dy), em(x - dx, y - dy));
                     let d = dist(a, b);
                     if d > 0.06 {
                         let (r, k) = residuo_mistura(p, a, b);
-                        if r < 0.05 + 0.1 * d && k > 0.03 && k < 0.97 {
+                        if r < if op.sujo { 0.10 + 0.25 * d } else { 0.05 + 0.1 * d } && k > 0.03 && k < 0.97 {
                             t = 0;
                             break;
                         }
@@ -132,7 +172,7 @@ pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
         let c = soma.map(|s| (s / peso) as f32);
         match itens
             .iter_mut()
-            .filter(|i| dist(i.semente, c) < op.juntar)
+            .filter(|i| dist(i.semente, c) < juntar)
             .min_by(|a, b| dist(a.semente, c).total_cmp(&dist(b.semente, c)))
         {
             Some(i) => {
@@ -153,7 +193,7 @@ pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
     let minimo = (w * h) as f64 * 0.00002;
     let mut paleta: Vec<Cor> = vec![];
     for it in &itens {
-        if !paleta.is_empty() && it.peso < minimo.max(3.0) {
+        if !paleta.is_empty() && (it.peso < minimo.max(3.0) || op.sujo && it.miolo < (15.0 * minimo).max(12.0)) {
             continue;
         }
         let c = it.soma.map(|v| (v / it.n) as f32);
@@ -191,7 +231,7 @@ pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
     for i in 0..w * h {
         if tipo[i] > 0 {
             let (d, k) = perto(img.px[i]);
-            if tipo[i] == 2 || d < op.juntar {
+            if tipo[i] == 2 || d < juntar {
                 mapa[i] = k as u16;
             }
         }

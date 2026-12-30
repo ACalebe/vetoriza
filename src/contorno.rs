@@ -99,7 +99,7 @@ fn limpar_ciscos(w: usize, h: usize, mapa: &mut [u16], minimo: usize) {
 
 const DIRS: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
 
-pub fn tracar(img: &Imagem, rot: &mut Rotulos, cisco: usize) -> Mapa {
+pub fn tracar(img: &Imagem, rot: &mut Rotulos, cisco: usize, sujo: bool) -> Mapa {
     let (w, h) = (img.w, img.h);
     limpar_ciscos(w, h, &mut rot.mapa, cisco);
     let (id, regioes) = componentes(w, h, &rot.mapa);
@@ -147,7 +147,8 @@ pub fn tracar(img: &Imagem, rot: &mut Rotulos, cisco: usize) -> Mapa {
         if reg(ea.0, ea.1) == reg(e.0, e.1) && reg(rd.0, rd.1) == reg(r.0, r.1) {
             let k = |p: (i32, i32)| cobertura(img.px[p.1 as usize * w + p.0 as usize], ca, cb) as f64;
             let (k0, k1, k2, k3) = (k(ea), k(e), k(r), k(rd));
-            if k0 > 0.985 && k3 < 0.015 {
+            let f = if sujo { 0.12 } else { 0.015 };
+            if k0 > 1.0 - f && k3 < f {
                 let s = k1.clamp(0.0, 1.0) + k2.clamp(0.0, 1.0) - 1.0; // relativo à divisa dos pixels
                 return ([meio[0] + nx as f64 * s, meio[1] + ny as f64 * s], true);
             }
@@ -381,7 +382,7 @@ mod testes {
         }
         let img = Imagem::de_rgba(w, h, &b);
         let mut r = rotular(&img, &OpcoesCor::default());
-        let m = tracar(&img, &mut r, 3);
+        let m = tracar(&img, &mut r, 3, false);
         assert_eq!(m.regioes.len(), 2);
         let a = m.arcos.iter().find(|a| a.esq != FORA && a.dir != FORA).unwrap();
         let esq = a.pts.iter().filter(|p| p[1] > 14.0 && p[1] < 26.0 && p[0] < 15.0);

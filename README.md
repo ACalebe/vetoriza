@@ -34,8 +34,8 @@ Measured on official SVG logos that were not used to tune the engine:
 |---|---|
 | Clean PNG | 251 of 273 approved |
 | JPG | 60 of 68 good |
-| Small image (about 260 px) | 55 of 68 good |
-| PNG with linear gradient | 17 of 20 approved |
+| Small image (about 260 px) | 65 of 68 good |
+| PNG with linear gradient | 16 of 20 approved |
 
 On clean PNGs the point count is close to the official SVG's.
 JPG and small-image damage is simulated; we still need more real-world files.
@@ -43,7 +43,7 @@ JPG and small-image damage is simulated; we still need more real-world files.
 ## What is missing
 
 - Radial gradients (they become color bands today) and gradients in JPG.
-- Small images: a vector can be approved and still show flaws when enlarged.
+- Small images: subtle light tones and tiny details can get lost.
 - Lines around 1 px wide.
 - Exact symmetry.
 

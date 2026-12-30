@@ -34,8 +34,8 @@ Medido com logos oficiais em SVG, fora dos usados para ajustar o motor:
 |---|---|
 | PNG limpo | 251 de 273 aprovados |
 | JPG | 60 de 68 bons |
-| Imagem pequena (cerca de 260 px) | 55 de 68 bons |
-| PNG com degradê linear | 17 de 20 aprovados |
+| Imagem pequena (cerca de 260 px) | 65 de 68 bons |
+| PNG com degradê linear | 16 de 20 aprovados |
 
 No PNG limpo, a quantidade de pontos fica perto da do SVG oficial.
 Os estragos (JPG, imagem pequena) são simulados; falta medir com mais arquivos do mundo real.
@@ -43,7 +43,7 @@ Os estragos (JPG, imagem pequena) são simulados; falta medir com mais arquivos 
 ## O que falta
 
 - Degradê radial (hoje vira faixas de cor) e degradê em JPG.
-- Imagem pequena: o vetor pode ser aprovado e ainda mostrar defeito ampliado.
+- Imagem pequena: tons claros sutis e detalhes minúsculos podem se perder.
 - Linhas de cerca de 1 px.
 - Simetria exata.
 
@@ -69,7 +69,7 @@ As medições usam uma pasta de SVGs como verdade, além do ImageMagick e do Pot
     ./comparar.sh 1/16 "peq" "" "--tolerancia 0.2"
 
 Uma mudança só fica se nenhum tipo regredir. Fatias já usadas para ajustar, a evitar na validação:
-0/8, 1/16 e, em degradê, 0/9.
+0/8, 1/16, 4/16 e, em degradê, 0/9.
 
 ## Participar
 

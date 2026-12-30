@@ -31,8 +31,12 @@ pub fn vetorizar(img: &Imagem, op: &Opcoes) -> Result<Resultado, String> {
     if op.ampliar > 1 {
         return passada(img, op, op.ampliar);
     }
+    let pequena = img.w.max(img.h) <= 640;
+    if pequena && !op.sem_ampliar && cores::sujeira(img) == cores::Sujeira::Halo {
+        return passada(img, op, 4);
+    }
     let a = passada(img, op, 1)?;
-    if a.nota.aprovado() || img.w.max(img.h) > 640 || op.sem_ampliar {
+    if a.nota.aprovado() || !pequena || op.sem_ampliar {
         return Ok(a);
     }
     let b = passada(img, op, 4)?;
@@ -49,10 +53,10 @@ fn passada(img: &Imagem, op: &Opcoes, k: usize) -> Result<Resultado, String> {
     let original = img;
     let limpa;
     let img = if sujo { limpa = cores::em_brilho(&cores::limpar(img)); &limpa } else { img };
-    let q: f64 = if sujo { 4.0 } else if op.cor.halo { 1.6 } else { 1.0 };
+    let q: f64 = if sujo { 4.0 } else if op.cor.halo { if img.w.max(img.h) <= 640 { 2.5 } else { 1.6 } } else { 1.0 };
     if op.tol <= 0.0 {
         // imagem pequena será vista ampliada: meio pixel ali aparece mais
-        let porte = (img.w.max(img.h) as f64 / 1000.0).clamp(0.55, 1.0);
+        let porte = (img.w.max(img.h) as f64 / 1000.0).clamp(if op.cor.halo { 0.45 } else { 0.55 }, 1.0);
         op.tol = if sujo { 0.65 } else { 0.35 } * porte;
     }
     if sujo {
@@ -95,7 +99,8 @@ fn passada(img: &Imagem, op: &Opcoes, k: usize) -> Result<Resultado, String> {
     // contorno em degraus só conhece a borda com meio pixel de incerteza
     let mut tol: Vec<f64> = mapa.arcos.iter().map(|a| if a.degraus { op.tol.max(0.6) } else { op.tol }).collect();
     let qa = |a: &contorno::Arco| if a.degraus { q.max(4.0) } else { q };
-    let mut formas: Vec<_> = mapa.arcos.iter().zip(&tol).map(|(a, &t)| ajuste::ajustar(&a.pts, a.fechado, t, qa(a))).collect();
+    let escala = if !op.cor.halo { 1.0 } else { (520.0 / img.w.max(img.h) as f64).clamp(1.0, 2.0) };
+    let mut formas: Vec<_> = mapa.arcos.iter().zip(&tol).map(|(a, &t)| na_escala(a, t, qa(a), escala)).collect();
     let paleta: Vec<_> = rot.paleta.iter().map(|&c| if sujo { cores::do_brilho(c) } else { c }).collect();
     let mut degrades = rot.degrades.clone();
     if sujo {
@@ -126,7 +131,7 @@ fn passada(img: &Imagem, op: &Opcoes, k: usize) -> Result<Resultado, String> {
             };
             if !a.degraus && a.pts.iter().any(perto) {
                 tol[i] *= 0.55;
-                novas[i] = ajuste::ajustar(&a.pts, a.fechado, tol[i], qa(a));
+                novas[i] = na_escala(a, tol[i], qa(a), escala);
                 mexeu = true;
             }
         }
@@ -139,6 +144,24 @@ fn passada(img: &Imagem, op: &Opcoes, k: usize) -> Result<Resultado, String> {
         }
     }
     Ok(Resultado { svg, nota, cores: rot.paleta.len(), sujo, ampliada: k > 1 })
+}
+
+/// Ajusta como se a imagem fosse `e` vezes maior: as janelas de canto e de reta são em pixels.
+fn na_escala(a: &contorno::Arco, tol: f64, q: f64, e: f64) -> ajuste::Forma {
+    use ajuste::{Forma, Seg};
+    if e == 1.0 {
+        return ajuste::ajustar(&a.pts, a.fechado, tol, q);
+    }
+    let v = |p: [f64; 2]| [p[0] / e, p[1] / e];
+    let pts: Vec<_> = a.pts.iter().map(|p| [p[0] * e, p[1] * e]).collect();
+    match ajuste::ajustar(&pts, a.fechado, tol * e, q) {
+        Forma::Elipse { c, rx, ry, ang } => Forma::Elipse { c: v(c), rx: rx / e, ry: ry / e, ang },
+        Forma::Caminho { nos, segs, fechado } => Forma::Caminho {
+            nos: nos.into_iter().map(v).collect(),
+            segs: segs.into_iter().map(|s| match s { Seg::Curva(a, b) => Seg::Curva(v(a), v(b)), s => s }).collect(),
+            fechado,
+        },
+    }
 }
 
 fn cor_da_borda(img: &Imagem, mapa: &[u16]) -> usize {
@@ -174,6 +197,23 @@ mod testes {
         // duas metades encostadas na diagonal: o renderizador deixa um fio de fundo entre elas
         let r = volta(&format!("{C}<path d='M20 20H93L121 180H20Z' fill='#0a5'/><path d='M93 20H180V180H121Z' fill='#036'/></svg>"));
         assert!(r.svg.formas == 2 && r.svg.pontos <= 9 && r.nota.aprovado(), "{} formas, {} pontos, desvio {}", r.svg.formas, r.svg.pontos, r.nota.desvio);
+    }
+
+    #[test]
+    fn imagem_pequena_redimensionada_mantem_as_curvas() {
+        // anel de 260 px com a ondulação típica de redimensionamento junto da borda
+        let (w, r1, r2) = (260usize, 100.0f64, 60.0f64);
+        let f = |d: f64| if d.abs() >= 3.0 { (d > 0.0) as u8 as f64 } else { (0.5 + d * 0.5).clamp(0.0, 1.0) + 0.06 * d.signum() * ((d.abs() - 1.0).max(0.0) * 1.6).sin() };
+        let px = (0..w * w)
+            .map(|i| {
+                let d = ((i % w) as f64 + 0.5 - 130.0).hypot((i / w) as f64 + 0.5 - 130.0);
+                let t = (f(r1 - d) * f(d - r2)).clamp(-0.1, 1.1);
+                let c = |a: f64, b: f64| ((b + (a - b) * t).clamp(0.0, 1.0) * 255.0).round() as f32 / 255.0;
+                [c(0.2, 0.9), c(0.3, 0.9), c(0.5, 0.9), 1.0]
+            })
+            .collect();
+        let r = vetorizar(&Imagem { w, h: w, px }, &Opcoes::default()).unwrap();
+        assert!(r.cores == 2 && r.svg.pontos <= 12, "{} cores, {} pontos", r.cores, r.svg.pontos);
     }
 
     #[test]

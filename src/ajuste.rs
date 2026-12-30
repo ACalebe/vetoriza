@@ -559,7 +559,8 @@ fn trecho(pts: &[P], a: Cand, b: Cand, tol: f64, q: f64) -> Trecho {
             let mut op: Option<(f64, Seg)> = None;
             // reta exige que a tangente dos nós lisos concorde
             let concorda = |t: Option<P>| t.is_none_or(|t| cruz(t, d).abs() < 0.12 && esc(t, d) > 0.0);
-            if mx <= tol * 0.9 && (j == i + 1 || concorda(ca.t) && concorda(cb.t)) {
+            let folga_reta = if q > 1.0 && q < 4.0 { 0.35 } else { 0.9 };
+            if mx <= tol * folga_reta && (j == i + 1 || concorda(ca.t) && concorda(cb.t)) {
                 op = Some((1.0 + 0.5 * (mx / tol).powi(2), Seg::Reta));
             }
             if giro < 3.0 && mx > 0.25 * tol {

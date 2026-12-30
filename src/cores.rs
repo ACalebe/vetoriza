@@ -173,11 +173,33 @@ pub fn sujeira(img: &Imagem) -> Sujeira {
     }
     let longe = (0..w * h).filter(|&i| fraco[i] && !perto[i] && marca[i] == degrade::NENHUM).count() as f64 / bordas.max(1) as f64;
     let razao = leve as f64 / forte.max(1) as f64;
+    // Redimensionar passa do ponto: junto da borda a cor vai para o lado contrário antes de saltar.
+    // Suavização comum nunca faz isso.
+    let (mut saltos, mut contra) = (0usize, 0usize);
+    let mut ver = |a: Cor, b: Cor, c: Cor| {
+        let (d1, d2) = (dist(a, b), dist(b, c));
+        if d2 > 0.15 && d1 < 0.15 {
+            saltos += 1;
+            let e: f32 = (0..4).map(|k| (b[k] - a[k]) * (c[k] - b[k])).sum();
+            contra += (d1 > 0.008 && e < -0.5 * d1 * d2) as usize;
+        }
+    };
+    for y in 1..h.saturating_sub(1) {
+        for x in 1..w.saturating_sub(1) {
+            let i = y * w + x;
+            let p = |j: usize| img.px[j];
+            ver(p(i - 1), p(i), p(i + 1));
+            ver(p(i + 1), p(i), p(i - 1));
+            ver(p(i - w), p(i), p(i + w));
+            ver(p(i + w), p(i), p(i - w));
+        }
+    }
+    let ondula = contra as f64 / saltos.max(1) as f64;
     if leve < (w + h) / 4 {
         Sujeira::Limpa
     } else if longe > 0.03 || razao > 1.5 && longe > 0.008 {
         Sujeira::Chiado
-    } else if razao > 0.9 {
+    } else if ondula > 0.25 || razao > 0.9 {
         Sujeira::Halo
     } else {
         Sujeira::Limpa
@@ -343,7 +365,9 @@ pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
     let passa = |c: Cor, a: Cor, b: Cor| {
         let t = cobertura(c, a, b);
         let e: Cor = std::array::from_fn(|i| b[i] + (a[i] - b[i]) * t);
-        dist(c, e) < 0.05 && (-0.3..1.3).contains(&t)
+        let sobra = (-t).max(t - 1.0).max(0.0);
+        // canal que já estava no limite não acompanha, daí a folga maior fora do intervalo
+        dist(c, e) < if sobra > 0.0 { 0.08 } else { 0.05 } && sobra < 0.17
     };
     let minimo = (w * h) as f64 * 0.00002;
     let mut paleta: Vec<Cor> = vec![];

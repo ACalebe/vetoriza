@@ -46,6 +46,6 @@ Editou o SVG à mão: sempre rode `vetoriza julgar` depois. Se a nota piorou, de
 
 - Foto e textura não são o alvo: o resultado vira faixas de cor.
 - Degradê linear é reconstruído; radial, não. Em JPG o degradê sai pior que em PNG.
-- Imagem pequena: o juiz só enxerga a imagem pequena, então aprovado ali não garante perfeição ampliada. Olhe.
+- Imagem pequena: as curvas saem lisas, mas tons claros sutis e detalhes minúsculos podem sumir sem o juiz notar. Olhe ampliado.
 - Imagem com menos de ~250 px sai fiel, mas com mais pontos.
 - Se a marca é conhecida, procure antes o SVG oficial: é melhor que qualquer vetorização.

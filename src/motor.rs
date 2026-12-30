@@ -80,9 +80,10 @@ fn passada(img: &Imagem, op: &Opcoes, k: usize) -> Result<Resultado, String> {
     };
     let fundo = if vazado { fundo.map(|_| cor_da_borda(alvo, &rot.mapa)) } else { fundo };
     let tinta = cores::Rotulos { paleta: rot.paleta.clone(), degrades: rot.degrades.clone(), largura: alvo.w, mapa: vec![], partes: vec![] };
+    let beira = (!sujo).then(|| cores::cor_de_fundo(alvo));
     let (gw, gh) = (alvo.w * k, alvo.h * k);
     let mut mapa = if k == 1 {
-        contorno::tracar(gw, gh, &|i, a, b| cores::cobertura(alvo.px[i], tinta.cor_em(a, i), tinta.cor_em(b, i)), &mut rot, op.cisco, sujo, 1)
+        contorno::tracar(gw, gh, &|i, a, b| cores::cobertura_com_fundo(alvo.px[i], tinta.cor_em(a, i), tinta.cor_em(b, i), beira), &mut rot, op.cisco, sujo, 1)
     } else {
         let (r, cam) = cores::ampliar(&rot, alvo.w, alvo.h, k);
         rot = r;
@@ -166,6 +167,19 @@ mod testes {
         let r = volta(&format!("{C}<path d='M20 20H180V180H20Z'/><circle cx='100' cy='100' r='40' fill='#f00'/></svg>"));
         assert_eq!((r.svg.formas, r.svg.pontos), (2, 8), "{}", r.svg.texto);
         assert!(r.svg.texto.contains("<circle") && r.nota.aprovado());
+    }
+
+    #[test]
+    fn fundo_vazando_na_divisa_nao_vira_cor() {
+        // duas metades encostadas na diagonal: o renderizador deixa um fio de fundo entre elas
+        let r = volta(&format!("{C}<path d='M20 20H93L121 180H20Z' fill='#0a5'/><path d='M93 20H180V180H121Z' fill='#036'/></svg>"));
+        assert!(r.svg.formas == 2 && r.svg.pontos <= 9 && r.nota.aprovado(), "{} formas, {} pontos, desvio {}", r.svg.formas, r.svg.pontos, r.nota.desvio);
+    }
+
+    #[test]
+    fn curva_rasa_nao_amontoa_nos() {
+        let r = volta(&format!("{C}<path d='M10 100C10 20 40 10 100 10S190 20 190 100S160 190 100 190S10 180 10 100Z' fill='#123'/></svg>"));
+        assert!(r.svg.pontos <= 10 && r.nota.aprovado(), "{} pontos", r.svg.pontos);
     }
 
     #[test]

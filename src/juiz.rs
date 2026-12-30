@@ -61,12 +61,22 @@ pub fn comparar(a: &Imagem, b: &Imagem, sujo: bool) -> Nota {
     let (ca, cb);
     let (a, b) = if sujo { (ca, cb) = (crate::cores::em_brilho(a), crate::cores::em_brilho(b)); (&ca, &cb) } else { (a, b) };
     let (w, h) = (a.w, a.h);
+    let fundo = (!sujo).then(|| crate::cores::cor_de_fundo(a));
     let (mut erro, mut borda) = (0f64, 0f64);
     let mut ruim = vec![false; w * h];
     for y in 0..h {
         for x in 0..w {
             let i = y * w + x;
-            let d = dist(a.px[i], b.px[i]);
+            let mut d = dist(a.px[i], b.px[i]);
+            if let (true, Some(f)) = (d > piso && x > 1 && y > 1 && x + 2 < w && y + 2 < h, fundo) {
+                // fio de fundo entre formas encostadas é defeito da imagem: vale só a posição da divisa
+                for v in [2, 2 * w, 2 * w + 2, 2 * w - 2] {
+                    let (p, q) = (b.px[i - v], b.px[i + v]);
+                    if let Some(t) = crate::cores::vazou(a.px[i], p, q, f) {
+                        d = d.min((t - crate::cores::cobertura(b.px[i], p, q)).abs() * dist(p, q));
+                    }
+                }
+            }
             if d > piso {
                 erro += d as f64;
             }

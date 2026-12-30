@@ -49,6 +49,78 @@ fn residuo_mistura(p: Cor, a: Cor, b: Cor) -> (f32, f32) {
     (dist(p, m), t)
 }
 
+/// Formas encostadas e suavizadas uma por vez deixam o fundo `f` vazar na divisa: a parte `t` de `a`
+/// cobre só o que sobrou de `b`. Devolve (resíduo, t).
+fn vazamento(p: Cor, a: Cor, b: Cor, f: Cor) -> (f32, f32) {
+    let em = |t: f32, k: f32| {
+        // k: quanto restou por baixo; a de cima cobre t, a de baixo s
+        let s = 1.0 - t;
+        let (x, y) = if k > 0.5 { (t, s * s) } else { (t * t, s) };
+        dist(p, std::array::from_fn(|i| a[i] * x + b[i] * y + f[i] * t * s))
+    };
+    let mut m = (f32::MAX, 0.0);
+    for k in [0.0, 1.0] {
+        let (mut t, mut passo) = (0.5f32, 0.25f32);
+        let mut e = f32::MAX;
+        for i in 1..10 {
+            let v = em(i as f32 * 0.1, k);
+            if v < e { (e, t) = (v, i as f32 * 0.1) }
+        }
+        passo *= 0.2;
+        while passo > 0.002 {
+            for c in [t - passo, t + passo] {
+                let v = em(c.clamp(0.0, 1.0), k);
+                if v < e { (e, t) = (v, c.clamp(0.0, 1.0)) }
+            }
+            passo *= 0.6;
+        }
+        if e < m.0 { m = (e, t) }
+    }
+    m
+}
+
+/// Como `residuo_mistura`, aceitando que o fundo tenha vazado entre `a` e `b`.
+fn mistura_com_fundo(p: Cor, a: Cor, b: Cor, f: Option<Cor>) -> (f32, f32) {
+    let m = residuo_mistura(p, a, b);
+    match f {
+        Some(f) if m.0 > 0.03 && dist(a, f) > 0.06 && dist(b, f) > 0.06 => {
+            let v = vazamento(p, a, b, f);
+            if v.0 < 0.03 && v.0 < 0.4 * m.0 { v } else { m }
+        }
+        _ => m,
+    }
+}
+
+/// Parte de `a` em `p`, se `p` for uma divisa de `a` e `b` com o fundo vazando.
+pub fn vazou(p: Cor, a: Cor, b: Cor, f: Cor) -> Option<f32> {
+    if dist(a, b) < 0.06 || residuo_mistura(p, a, b).0 <= 0.03 {
+        return None;
+    }
+    let (r, t) = mistura_com_fundo(p, a, b, Some(f));
+    (r < 0.03).then_some(t)
+}
+
+pub fn cobertura_com_fundo(p: Cor, a: Cor, b: Cor, f: Option<Cor>) -> f32 {
+    if f.is_some() {
+        let m = residuo_mistura(p, a, b);
+        if m.0 > 0.03 {
+            let v = mistura_com_fundo(p, a, b, f);
+            if v.0 < m.0 { return v.1 }
+        }
+    }
+    cobertura(p, a, b)
+}
+
+/// Cor mais comum na beirada da imagem.
+pub fn cor_de_fundo(img: &Imagem) -> Cor {
+    let (w, h) = (img.w, img.h);
+    let mut n: HashMap<[i16; 4], (usize, Cor)> = HashMap::new();
+    for i in (0..w).flat_map(|x| [x, (h - 1) * w + x]).chain((0..h).flat_map(|y| [y * w, y * w + w - 1])) {
+        n.entry(img.px[i].map(|v| (v * 64.0).round() as i16)).or_insert((0, img.px[i])).0 += 1;
+    }
+    n.into_iter().max_by_key(|(k, v)| (v.0, *k)).map_or([0.0; 4], |x| x.1.1)
+}
+
 #[derive(Clone, Debug)]
 pub struct OpcoesCor {
     /// Distância abaixo da qual duas cores são a mesma (0 = automático: 0,07 limpa, 0,16 comprimida).
@@ -213,6 +285,7 @@ pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
     }
 
     let (degrades, marca) = degrade::achar(img, op.sujo);
+    let fundo = (!op.sujo).then(|| cor_de_fundo(img));
 
     // Histograma quantizado; miolo pesa mais que linha fina.
     let mut hist: HashMap<[i16; 4], (f64, f64, [f64; 4])> = HashMap::new();
@@ -284,7 +357,7 @@ pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
             let mistura = (0..paleta.len()).any(|a| {
                 (0..a).any(|b| {
                     let (r, t) = residuo_mistura(c, paleta[a], paleta[b]);
-                    r < 0.06 && t > 0.04 && t < 0.96 || op.halo && passa(c, paleta[a], paleta[b])
+                    r < 0.06 && t > 0.04 && t < 0.96 || fundo.is_some() && mistura_com_fundo(c, paleta[a], paleta[b], fundo).0 < 0.03 || op.halo && passa(c, paleta[a], paleta[b])
                 })
             });
             if mistura {
@@ -379,7 +452,7 @@ pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
                     for a in 0..cand.len() {
                         for b in 0..a {
                             let (ca, cb) = (cor(cand[a].0, i), cor(cand[b].0, i));
-                            let (r, t) = residuo_mistura(p, ca, cb);
+                            let (r, t) = mistura_com_fundo(p, ca, cb, fundo);
                             let custo = r + 0.01 * (cand[a].1 + cand[b].1);
                             if custo < m.0 {
                                 m = (custo, if t >= 0.5 { cand[a].0 } else { cand[b].0 });

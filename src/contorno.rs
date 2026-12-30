@@ -194,6 +194,14 @@ pub fn tracar(w: usize, h: usize, cob: &dyn Fn(usize, usize, usize) -> f32, rot:
             .map(|i| pts[i].0)
             .collect();
         let degraus = alisar_degraus(&mut pts, laco, k);
+        if !degraus && !sujo && k == 1 {
+            let cor = |p: (i32, i32)| rot.paleta[rot.mapa[p.1 as usize * w + p.0 as usize] as usize];
+            // borda da imagem não tem suavização a desfazer
+            if reg(e0.0, e0.1) != FORA && reg(r0.0, r0.1) != FORA {
+                let passo8 = 0.006 / crate::cores::dist(cor(e0), cor(r0)).max(0.02) as f64;
+                degraus_finos(&mut pts, laco, (0.01 + passo8).min(0.07));
+            }
+        }
         if !laco {
             pts.insert(0, [x0 as f64, y0 as f64]);
             pts.push([x as f64, y as f64]);
@@ -312,6 +320,104 @@ fn alisar_degraus(pts: &mut Vec<P>, laco: bool, k: usize) -> bool {
         }
     }
     true
+}
+
+/// Patamares com menos pixels que isso não confundem o ajuste.
+const CURTO: f64 = 4.0;
+
+/// Suavização grossa (4 amostras por pixel) faz a borda quase reta andar em saltos de 1/4 de pixel.
+/// A borda real cruza o meio de cada salto: os patamares viram a linha que liga esses cruzamentos.
+fn degraus_finos(pts: &mut [P], laco: bool, eps: f64) {
+    let n = pts.len();
+    // pontos quase todos na divisa dos pixels: imagem sem suavização, não há quarto de pixel a corrigir
+    let inteiro = |v: f64| (v - v.round()).abs() < 0.02;
+    if n < 12 || pts.iter().filter(|p| inteiro(p[0]) || inteiro(p[1])).count() * 10 > n * 7 {
+        return;
+    }
+    for v in 0..2 {
+        let u = 1 - v;
+        if laco {
+            // começa onde a borda anda depressa neste eixo, para não partir um patamar
+            let Some(i) = (0..n).find(|&i| (pts[i][v] - pts[(i + 1) % n][v]).abs() > 0.5) else { continue };
+            pts.rotate_left((i + 1) % n);
+        }
+        let mut pat: Vec<(usize, usize)> = vec![]; // [i, j]
+        let mut i = 0;
+        while i < n {
+            let mut j = i;
+            while j + 1 < n && (pts[j + 1][v] - pts[i][v]).abs() < eps && (pts[j + 1][u] - pts[j][u]).abs() > 0.5 {
+                j += 1;
+            }
+            if j > i {
+                pat.push((i, j));
+            }
+            i = j + 1;
+        }
+        // cruzamento entre patamares vizinhos: (u, v)
+        let o = pts.to_vec();
+        let salto = |a: (usize, usize), b: (usize, usize)| -> Option<P> {
+            let (va, vb) = (o[a.0][v], o[b.0][v]);
+            let sentido = (o[a.1][u] - o[a.0][u]).signum();
+            if b.0 - a.1 > 2 || !(0.11..0.3).contains(&(va - vb).abs()) || sentido != (o[b.1][u] - o[b.0][u]).signum() {
+                return None;
+            }
+            let x = if b.0 - a.1 == 2 {
+                let f = ((o[a.1 + 1][v] - vb) / (va - vb)).clamp(0.0, 1.0);
+                o[a.1 + 1][u] + sentido * (f - 0.5)
+            } else {
+                (o[a.1][u] + o[b.0][u]) * 0.5
+            };
+            Some([x, (va + vb) * 0.5])
+        };
+        let cruza: Vec<Option<P>> = pat.windows(2).map(|w| salto(w[0], w[1])).collect();
+        let largura = |k: usize| (pat[k].1 - pat[k].0 + 1) as f64;
+        for k in 1..pat.len().saturating_sub(1) {
+            let (Some(a), Some(b)) = (cruza[k - 1], cruza[k]) else { continue };
+            // patamar curto já foi bem lido; muito maior que os vizinhos é reta de verdade
+            if largura(k) < CURTO || largura(k) > 6.0 * largura(k - 1).max(largura(k + 1)) || (b[0] - a[0]).abs() < 1e-6 {
+                continue;
+            }
+            let meio = o[pat[k].0][v];
+            let mut c = 0.0;
+            if (a[1] - b[1]).abs() < 0.02 + eps {
+                // topo da curva: parábola pelos cruzamentos de fora
+                let fora = [k.checked_sub(2).and_then(|x| cruza[x]), cruza.get(k + 1).copied().flatten()];
+                let cs: Vec<f64> = fora.iter().flatten().map(|t| (t[1] - a[1]) / ((t[0] - a[0]) * (t[0] - b[0]))).filter(|c| c.is_finite()).collect();
+                if cs.is_empty() {
+                    continue;
+                }
+                c = cs.iter().sum::<f64>() / cs.len() as f64;
+            }
+            for p in &mut pts[pat[k].0..=pat[k].1] {
+                let t = (p[u] - a[0]) / (b[0] - a[0]);
+                let y = a[1] + (b[1] - a[1]) * t + c * (p[u] - a[0]) * (p[u] - b[0]);
+                p[v] = y.clamp(meio - 0.15, meio + 0.15);
+            }
+        }
+        // patamar da ponta: só um cruzamento; do outro lado a borda já anda depressa e foi lida direito
+        for k in 0..pat.len() {
+            let (antes, depois) = (k.checked_sub(1).and_then(|j| cruza[j]), cruza.get(k).copied().flatten());
+            let (c, viz, longe) = match (antes, depois) {
+                (Some(c), None) => (c, k - 1, pat[k].1 + 1),
+                (None, Some(c)) if pat[k].0 > 0 => (c, k + 1, pat[k].0 - 1),
+                _ => continue,
+            };
+            let Some(&f) = o.get(longe) else { continue };
+            let meio = o[pat[k].0][v];
+            if largura(k) < CURTO || largura(k) > 1.3 * largura(viz) + 1.0 || (f[v] - meio) * (meio - c[1]) <= 0.0 || (f[v] - meio).abs() > 0.6 || (f[u] - c[0]).abs() < 1e-6 {
+                continue;
+            }
+            for p in &mut pts[pat[k].0..=pat[k].1] {
+                let y = c[1] + (f[v] - c[1]) * (p[u] - c[0]) / (f[u] - c[0]);
+                p[v] = y.clamp(meio - 0.15, meio + 0.15);
+            }
+        }
+        for (k, c) in cruza.iter().enumerate() {
+            if let (Some(c), 2, true) = (c, pat[k + 1].0 - pat[k].1, largura(k).max(largura(k + 1)) >= CURTO) {
+                pts[pat[k].1 + 1][v] = c[1];
+            }
+        }
+    }
 }
 
 /// A junção real é onde as retas dos arcos se encontram; perto dela o serrilhado mistura três cores.

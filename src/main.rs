@@ -19,7 +19,7 @@ const AJUDA: &str = "vetoriza: logos e ícones em SVG, com poucos pontos
   vetoriza <pasta ou imagens...> [-o saida] [opções]
   vetoriza julgar <original> <vetor.svg>
   vetoriza png <vetor.svg> <saida.png> [--lado N]
-  vetoriza gabarito <pasta de svgs> [-o saida] [--lado 1000] [--max N] [--fatia i/n] [--degrade] [--estrago jpg|zap|print|peq|gif]
+  vetoriza gabarito <pasta de svgs> [-o saida] [--lado 1000] [--max N] [--fatia i/n] [--degrade] [--estrago jpg|zap|print|peq|gif|fino]
 
 Opções:
   --sem-fundo      a cor de fundo vira transparente
@@ -222,6 +222,22 @@ fn estragar(limpa: &Imagem, tipo: &str, tmp: &Path) -> Option<(Imagem, Imagem)> 
     Some((Imagem { w: limpa.w, h: limpa.h, px }, r?))
 }
 
+/// Média exata de blocos: a suavização fica mais fina que a do renderizador.
+fn reduzir(g: &Imagem, k: usize) -> Imagem {
+    let (w, h) = (g.w / k, g.h / k);
+    let px = (0..w * h)
+        .map(|i| {
+            let mut s = [0f32; 4];
+            for j in 0..k * k {
+                let c = g.px[(i / w * k + j / k) * g.w + i % w * k + j % k];
+                (0..4).for_each(|n| s[n] += c[n] / (k * k) as f32);
+            }
+            s.map(|v| (v * 255.0).round() / 255.0)
+        })
+        .collect();
+    Imagem { w, h, px }
+}
+
 fn gabarito(pasta: &Path, saida: &Path, lado: usize, max: usize, fatia: (usize, usize), estrago: &str, degrade: bool, op: &Opcoes) -> Result<(), String> {
     std::fs::create_dir_all(saida).map_err(|e| e.to_string())?;
     let mut arqs: Vec<PathBuf> = std::fs::read_dir(pasta).map_err(|e| e.to_string())?.flatten().map(|x| x.path()).filter(|p| p.extension().is_some_and(|e| e == "svg")).collect();
@@ -236,9 +252,10 @@ fn gabarito(pasta: &Path, saida: &Path, lado: usize, max: usize, fatia: (usize, 
             let t = juiz::abrir(s).ok()?;
             let z = t.size();
             let margem = lado / 40;
-            let img = juiz::render_margem(&t, (lado - 2 * margem) as f32 / z.width().max(z.height()), margem);
+            let esc = (lado - 2 * margem) as f32 / z.width().max(z.height());
+            let img = if estrago == "fino" { reduzir(&juiz::render_margem(&t, esc * 3.0, margem * 3), 3) } else { juiz::render_margem(&t, esc, margem) };
             let nos = juiz::contar_nos(&t);
-            let (limpa, img) = if estrago.is_empty() { (None, img) } else { let (l, e) = estragar(&img, estrago, &saida.join(&nome))?; (Some(l), e) };
+            let (limpa, img) = if ["", "fino"].contains(&estrago) { (None, img) } else { let (l, e) = estragar(&img, estrago, &saida.join(&nome))?; (Some(l), e) };
             let t1 = Instant::now();
             let r = match std::panic::catch_unwind(|| vetorizar(&img, op)) {
                 Ok(Ok(r)) => r,
@@ -272,7 +289,7 @@ fn gabarito(pasta: &Path, saida: &Path, lado: usize, max: usize, fatia: (usize, 
     let com: Vec<&Value> = bons.iter().copied().filter(|x| !x["potrace"].is_null()).collect();
     println!("{} logos em {:.1} s · {} erros · {} aprovados", v.len(), t0.elapsed().as_secs_f64(), v.len() - bons.len(), bons.iter().filter(|x| x["aprovado"] == true).count());
     println!("mediana: desvio {:.3} px · pontos/gabarito {:.2} · {:.0} ms", mediana(&|x| x["desvio"].as_f64(), &bons), mediana(&razao("pontos", "gabarito"), &bons), mediana(&|x| x["ms"].as_f64(), &bons));
-    if !estrago.is_empty() {
+    if !["", "fino"].contains(&estrago) {
         // medido no tamanho cheio: numa imagem menor, o mesmo erro aparece ampliado
         let folga = match estrago { "zap" => 1.25, "print" => 1.37, "gif" => 2.0, "peq" => 3.85, _ => 1.0 };
         let bom = |x: &Value| x["real_ruins"].as_f64().unwrap_or(1e9) <= 60.0 * folga * folga && x["real"].as_f64().unwrap_or(1e9) < 0.35 * folga;

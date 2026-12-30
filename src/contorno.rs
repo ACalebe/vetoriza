@@ -292,6 +292,7 @@ fn refinar_juncoes(arcos: &mut [Arco], juncoes: &[(i32, i32)], w: usize, h: usiz
     for &(x, y) in juncoes {
         let Some(lista) = em.get(&(y as usize * (w + 1) + x as usize)) else { continue };
         let v = [x as f64, y as f64];
+        let mut firmes = 0;
         // mínimos quadrados: ponto mais próximo de todas as retas
         let (mut a11, mut a12, mut a22, mut b1, mut b2) = (1e-3, 0.0, 1e-3, 1e-3 * v[0], 1e-3 * v[1]);
         for &(i, inv) in lista {
@@ -320,6 +321,7 @@ fn refinar_juncoes(arcos: &mut [Arco], juncoes: &[(i32, i32)], w: usize, h: usiz
                 r = (c, d, (k as f64 / 6.0).powi(2));
             }
             let (c, d, peso) = r;
+            firmes += (peso > 6.0) as usize;
             let nrm = [-d[1], d[0]];
             let k = nrm[0] * c[0] + nrm[1] * c[1];
             a11 += peso * nrm[0] * nrm[0];
@@ -332,7 +334,7 @@ fn refinar_juncoes(arcos: &mut [Arco], juncoes: &[(i32, i32)], w: usize, h: usiz
         let mut j = v;
         if det > 1e-6 {
             let c = [(b1 * a22 - b2 * a12) / det, (a11 * b2 - a12 * b1) / det];
-            if (c[0] - v[0]).hypot(c[1] - v[1]) < 2.2 * f {
+            if (c[0] - v[0]).hypot(c[1] - v[1]) < if firmes >= 2 { 4.0 } else { 2.2 } * f {
                 j = c;
             }
         }

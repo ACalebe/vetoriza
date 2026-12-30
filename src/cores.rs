@@ -166,6 +166,8 @@ pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
     let em = |x: i32, y: i32| img.px[y.clamp(0, h as i32 - 1) as usize * w + x.clamp(0, w as i32 - 1) as usize];
     // 2 = miolo chapado, 1 = estável (linha fina), 0 = transição de serrilhado
     let mut tipo = vec![0u8; w * h];
+    let mut chapado = vec![false; w * h];
+    let rigor = if op.sujo { 0.05 } else if op.halo { 0.03 } else { 0.012 };
     for y in 0..h as i32 {
         for x in 0..w as i32 {
             let p = em(x, y);
@@ -189,6 +191,8 @@ pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
                 }
             }
             tipo[y as usize * w + x as usize] = t;
+            // chapado de verdade: vizinhança inteira igual, não só parecida
+            chapado[y as usize * w + x as usize] = maior < rigor;
         }
     }
 
@@ -202,7 +206,7 @@ pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
         let e = hist.entry(k).or_insert((0.0, 0.0, [0.0; 4]));
         let peso = if tipo[i] == 2 { 1.0 } else { 0.25 };
         e.0 += peso;
-        if tipo[i] == 2 {
+        if chapado[i] {
             e.1 += 1.0;
         }
         for c in 0..4 {
@@ -223,7 +227,7 @@ pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
     for (_, (peso, miolo, soma)) in grupos {
         let c = soma.map(|s| (s / peso) as f32);
         // Tom próximo com área chapada própria é cor de verdade, mesmo em JPG.
-        let raio = if op.sujo && op.juntar == 0.0 && miolo > (w * h) as f64 * 0.003 { 0.055 } else { juntar };
+        let raio = if (op.sujo || op.halo) && op.juntar == 0.0 && miolo > (w * h) as f64 * 0.003 { 0.055 } else { juntar };
         match itens
             .iter_mut()
             .filter(|i| dist(i.semente, c) < raio)
@@ -244,6 +248,12 @@ pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
         }
     }
     itens.sort_by(|a, b| b.peso.total_cmp(&a.peso));
+    // Halo passa do ponto: a borda da letra fica mais escura que a letra. Não é cor nova.
+    let passa = |c: Cor, a: Cor, b: Cor| {
+        let t = cobertura(c, a, b);
+        let e: Cor = std::array::from_fn(|i| b[i] + (a[i] - b[i]) * t);
+        dist(c, e) < 0.05 && (-0.3..1.3).contains(&t)
+    };
     let minimo = (w * h) as f64 * 0.00002;
     let mut paleta: Vec<Cor> = vec![];
     for it in &itens {
@@ -256,7 +266,7 @@ pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
             let mistura = (0..paleta.len()).any(|a| {
                 (0..a).any(|b| {
                     let (r, t) = residuo_mistura(c, paleta[a], paleta[b]);
-                    r < 0.06 && t > 0.04 && t < 0.96
+                    r < 0.06 && t > 0.04 && t < 0.96 || op.halo && passa(c, paleta[a], paleta[b])
                 })
             });
             if mistura {

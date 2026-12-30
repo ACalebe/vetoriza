@@ -774,7 +774,9 @@ fn acertar(nos: &mut [Cand], segs: &mut [Seg], fixo: &[bool], usados: &[Vec<P>],
             (Some((c, d)), None) | (None, Some((c, d))) => som(c, d, esc(sub(p, c), d)),
             _ => p,
         };
-        if nor(sub(alvo, p)) < 0.8 {
+        // em canto agudo, um erro pequeno na borda anda muito ao longo dela
+        let agudo = match (ra, rb) { (Some(a), Some(b)) => cruz(a.1, b.1).abs().max(0.2), _ => 1.0 };
+        if nor(sub(alvo, p)) < 0.8 / agudo {
             nos[i].p = alvo;
         }
         // nó liso entre reta e curva: a tangente é a da reta

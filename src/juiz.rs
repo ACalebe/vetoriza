@@ -6,13 +6,21 @@ use resvg::{tiny_skia, usvg};
 pub struct Nota {
     /// Deslocamento médio de borda, em pixels.
     pub desvio: f64,
+    /// Original sem suavização: os degraus dele contam como erro, então o corte é mais largo.
+    pub degraus: bool,
     /// Manchas de erro: (x0, y0, x1, y1, pixels).
     pub manchas: Vec<(usize, usize, usize, usize, usize)>,
 }
 
 impl Nota {
     pub fn ruins(&self) -> usize { self.manchas.iter().map(|m| m.4).sum() }
-    pub fn aprovado(&self) -> bool { self.desvio < 0.2 && self.manchas.iter().all(|m| m.4 < 12) }
+    pub fn aprovado(&self) -> bool {
+        if self.degraus {
+            // tira de um pixel ao longo da borda é degrau; mancha gorda é erro
+            return self.desvio < 0.35 && self.manchas.iter().all(|m| m.4 < 12 || (m.2 - m.0).min(m.3 - m.1) < 2 || m.4 < 2 * (m.2 - m.0).max(m.3 - m.1));
+        }
+        self.desvio < 0.2 && self.manchas.iter().all(|m| m.4 < 12)
+    }
 }
 
 pub fn abrir(svg: &str) -> Result<usvg::Tree, String> {
@@ -97,7 +105,7 @@ pub fn comparar(a: &Imagem, b: &Imagem, sujo: bool) -> Nota {
         }
     }
     manchas.sort_by_key(|m| std::cmp::Reverse(m.4));
-    Nota { desvio: erro / borda.max(1.0), manchas }
+    Nota { desvio: erro / borda.max(1.0), degraus: false, manchas }
 }
 
 /// Conta nós de qualquer SVG do mesmo jeito (círculo e retângulo viram caminho no usvg).

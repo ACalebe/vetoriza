@@ -151,7 +151,7 @@ pub fn tracar(w: usize, h: usize, cob: &dyn Fn(usize, usize, usize) -> f32, rot:
             let (k0, k1, k2, k3) = (k(ea), k(e), k(r), k(rd));
             // em contraste baixo, um degrau de 8 bits já é uma fração visível da cobertura
             let passo8 = 0.009 / crate::cores::dist(rot.paleta[ca], rot.paleta[cb]).max(0.02) as f64;
-            let f = (if sujo { 0.12 } else { 0.015 } + passo8).min(0.2);
+            let f = (if sujo { 0.12 } else { 0.015 } + passo8 * if rot.degrades[ca].is_some() || rot.degrades[cb].is_some() { 4.0 } else { 1.0 }).min(0.2);
             if k0 > 1.0 - f && k3 < f {
                 let s = k1.clamp(0.0, 1.0) + k2.clamp(0.0, 1.0) - 1.0; // relativo à divisa dos pixels
                 return ([meio[0] + nx as f64 * s, meio[1] + ny as f64 * s], true);

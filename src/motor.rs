@@ -79,10 +79,10 @@ fn passada(img: &Imagem, op: &Opcoes, k: usize) -> Result<Resultado, String> {
         (img, rot)
     };
     let fundo = if vazado { fundo.map(|_| cor_da_borda(alvo, &rot.mapa)) } else { fundo };
-    let pal = rot.paleta.clone();
+    let tinta = cores::Rotulos { paleta: rot.paleta.clone(), degrades: rot.degrades.clone(), largura: alvo.w, mapa: vec![], partes: vec![] };
     let (gw, gh) = (alvo.w * k, alvo.h * k);
     let mut mapa = if k == 1 {
-        contorno::tracar(gw, gh, &|i, a, b| cores::cobertura(alvo.px[i], pal[a], pal[b]), &mut rot, op.cisco, sujo, 1)
+        contorno::tracar(gw, gh, &|i, a, b| cores::cobertura(alvo.px[i], tinta.cor_em(a, i), tinta.cor_em(b, i)), &mut rot, op.cisco, sujo, 1)
     } else {
         let (r, cam) = cores::ampliar(&rot, alvo.w, alvo.h, k);
         rot = r;
@@ -96,10 +96,17 @@ fn passada(img: &Imagem, op: &Opcoes, k: usize) -> Result<Resultado, String> {
     let qa = |a: &contorno::Arco| if a.degraus { q.max(4.0) } else { q };
     let mut formas: Vec<_> = mapa.arcos.iter().zip(&tol).map(|(a, &t)| ajuste::ajustar(&a.pts, a.fechado, t, qa(a))).collect();
     let paleta: Vec<_> = rot.paleta.iter().map(|&c| if sujo { cores::do_brilho(c) } else { c }).collect();
+    let mut degrades = rot.degrades.clone();
+    if sujo {
+        degrades.iter_mut().flatten().flat_map(|g| &mut g.paradas).for_each(|p| p.1 = cores::do_brilho(p.1));
+    }
     let cor_fundo = fundo.map(|f| paleta[f]);
+    let (com, todos) = mapa.arcos.iter().fold((0, 0), |s, a| (s.0 + a.degraus as usize * a.pts.len(), s.1 + a.pts.len()));
+    let degraus = com * 2 > todos;
     let avaliar = |formas: &[ajuste::Forma]| -> Result<_, String> {
-        let svg = montagem::montar(img.w, img.h, &mapa, formas, &paleta, fundo);
+        let svg = montagem::montar(img.w, img.h, &mapa, formas, &paleta, &degrades, m as f64, fundo);
         let nota = juiz::comparar(original, &juiz::render(&juiz::abrir(&svg.texto)?, img.w, img.h, cor_fundo), sujo);
+        let nota = juiz::Nota { degraus, ..nota };
         Ok((svg, nota))
     };
     let (mut svg, mut nota) = avaliar(&formas)?;
@@ -159,6 +166,12 @@ mod testes {
         let r = volta(&format!("{C}<path d='M20 20H180V180H20Z'/><circle cx='100' cy='100' r='40' fill='#f00'/></svg>"));
         assert_eq!((r.svg.formas, r.svg.pontos), (2, 8), "{}", r.svg.texto);
         assert!(r.svg.texto.contains("<circle") && r.nota.aprovado());
+    }
+
+    #[test]
+    fn degrade_linear_vira_gradiente_de_verdade() {
+        let r = volta(&format!("{C}<linearGradient id='g' gradientUnits='userSpaceOnUse' x1='30' y1='30' x2='170' y2='170'><stop stop-color='#f06'/><stop offset='.5' stop-color='#fc0'/><stop offset='1' stop-color='#06c'/></linearGradient><circle cx='100' cy='100' r='80' fill='url(#g)'/></svg>"));
+        assert!(r.svg.formas == 1 && r.svg.texto.contains("linearGradient") && r.nota.aprovado(), "{} {}", r.nota.desvio, r.svg.texto);
     }
 
     #[test]

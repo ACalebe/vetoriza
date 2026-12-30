@@ -3,6 +3,7 @@
 use crate::ajuste::{Forma, Seg};
 use crate::contorno::{FORA, Mapa, P};
 use crate::cores::Cor;
+use crate::degrade::Degrade;
 use std::fmt::Write;
 
 pub struct Svg {
@@ -123,9 +124,12 @@ fn dados(l: &Laco, d: &mut String) {
     }
 }
 
-pub fn montar(w: usize, h: usize, m: &Mapa, formas: &[Forma], paleta: &[Cor], fundo: Option<usize>) -> Svg {
+pub fn montar(w: usize, h: usize, m: &Mapa, formas: &[Forma], paleta: &[Cor], degrades: &[Option<Degrade>], margem: f64, fundo: Option<usize>) -> Svg {
     let nr = m.regioes.len();
-    let alfa = |r: usize| if Some(m.regioes[r].cor) == fundo { 0.0 } else { paleta[m.regioes[r].cor][3] };
+    let alfa = |r: usize| if Some(m.regioes[r].cor) == fundo { 0.0 } else {
+        let k = m.regioes[r].cor;
+        degrades[k].as_ref().map_or(paleta[k][3], |g| g.paradas.iter().map(|p| p.1[3]).fold(1.0, f32::min))
+    };
     let mut viz: Vec<Vec<usize>> = vec![vec![]; nr];
     for a in &m.arcos {
         if a.esq != FORA && a.dir != FORA {
@@ -175,6 +179,7 @@ pub fn montar(w: usize, h: usize, m: &Mapa, formas: &[Forma], paleta: &[Cor], fu
         (reto && seno > 0.3).then(|| [c[0] * 0.8 / seno, c[1] * 0.8 / seno])
     };
 
+    let mut defs = String::new();
     let mut corpo = String::new();
     let mut guia = String::new();
     let (mut pontos, mut qtd) = (0, 0);
@@ -280,9 +285,25 @@ pub fn montar(w: usize, h: usize, m: &Mapa, formas: &[Forma], paleta: &[Cor], fu
             continue;
         }
         let c = paleta[m.regioes[r].cor];
-        let v = |i: usize| (c[i] / c[3] * 255.0).round().clamp(0.0, 255.0) as u8;
-        let mut tinta = format!("fill=\"#{:02x}{:02x}{:02x}\"", v(0), v(1), v(2));
-        if c[3] < 0.99 {
+        let hexa = |c: Cor| {
+            let v = |i: usize| (c[i] / c[3].max(1e-3) * 255.0).round().clamp(0.0, 255.0) as u8;
+            format!("#{:02x}{:02x}{:02x}", v(0), v(1), v(2))
+        };
+        let mut tinta = format!("fill=\"{}\"", hexa(c));
+        if let Some(g) = &degrades[m.regioes[r].cor] {
+            let perto = m.arcos[m.lacos[r][externo][0].0].pts[0];
+            let e = g.eixo(perto, margem);
+            defs += &format!("<linearGradient id=\"d{qtd}\" gradientUnits=\"userSpaceOnUse\" x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\">", n(e[0]), n(e[1]), n(e[2]), n(e[3]));
+            for (t, c) in &g.paradas {
+                defs += &format!("<stop offset=\"{}\" stop-color=\"{}\"", (t * 1000.0).round() / 1000.0, hexa(*c));
+                if c[3] < 0.99 {
+                    defs += &format!(" stop-opacity=\"{}\"", n(c[3] as f64));
+                }
+                defs += "/>";
+            }
+            defs += "</linearGradient>\n";
+            tinta = format!("fill=\"url(#d{qtd})\"");
+        } else if c[3] < 0.99 {
             write!(tinta, " fill-opacity=\"{}\"", n(c[3] as f64)).unwrap();
         }
         let mut d = String::new();
@@ -322,7 +343,7 @@ pub fn montar(w: usize, h: usize, m: &Mapa, formas: &[Forma], paleta: &[Cor], fu
     let cab = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\"");
     // `fill-rule` porque o sentido dos recortes não importa assim
     Svg {
-        texto: format!("{cab} fill-rule=\"evenodd\">\n{corpo}</svg>\n"),
+        texto: format!("{cab} fill-rule=\"evenodd\">\n{}{corpo}</svg>\n", if defs.is_empty() { String::new() } else { format!("<defs>\n{defs}</defs>\n") }),
         pontos,
         formas: qtd,
         esqueleto: format!("{cab} fill=\"#fff\" stroke=\"#1677ff\" stroke-width=\"{}\">{guia}</svg>\n", n(raio * 0.4)),

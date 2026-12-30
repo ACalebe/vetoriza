@@ -1,6 +1,7 @@
 mod ajuste;
 mod contorno;
 mod cores;
+mod degrade;
 mod juiz;
 mod montagem;
 mod motor;
@@ -18,7 +19,7 @@ const AJUDA: &str = "vetoriza: logos e ícones em SVG, com poucos pontos
   vetoriza <pasta ou imagens...> [-o saida] [opções]
   vetoriza julgar <original> <vetor.svg>
   vetoriza png <vetor.svg> <saida.png> [--lado N]
-  vetoriza gabarito <pasta de svgs> [-o saida] [--lado 1000] [--max N] [--fatia i/n] [--estrago jpg|zap|print|peq|gif]
+  vetoriza gabarito <pasta de svgs> [-o saida] [--lado 1000] [--max N] [--fatia i/n] [--degrade] [--estrago jpg|zap|print|peq|gif]
 
 Opções:
   --sem-fundo      a cor de fundo vira transparente
@@ -47,6 +48,7 @@ fn rodar() -> Result<(), String> {
     let (mut livres, mut saida, mut lado, mut max, mut fatia) = (vec![], PathBuf::from("vetores"), 1000usize, usize::MAX, (0usize, 1usize));
     let mut lado_dado = false;
     let mut estrago = String::new();
+    let mut degrade = false;
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         let mut v = || it.next().ok_or(format!("{a} precisa de um valor"));
@@ -55,6 +57,7 @@ fn rodar() -> Result<(), String> {
             "-h" | "--help" => { println!("{AJUDA}"); return Ok(()); }
             "-o" => saida = v()?.into(),
             "--sem-fundo" => op.sem_fundo = true,
+            "--degrade" => degrade = true,
             "--estrago" => estrago = v()?,
             "--ampliar" => op.ampliar = num(v()?)?,
             "--sem-ampliar" => op.sem_ampliar = true,
@@ -81,7 +84,7 @@ fn rodar() -> Result<(), String> {
             let b: Vec<u8> = i.px.iter().flat_map(|p| { let a = p[3].max(1e-6); [p[0] / a, p[1] / a, p[2] / a, p[3]].map(|v| (v * 255.0).round().min(255.0) as u8) }).collect();
             image::save_buffer(&livres[2], &b, i.w as u32, i.h as u32, image::ColorType::Rgba8).map_err(|e| e.to_string())
         }
-        Some("gabarito") if livres.len() == 2 => gabarito(Path::new(&livres[1]), &saida, lado, max, fatia, &estrago, &op),
+        Some("gabarito") if livres.len() == 2 => gabarito(Path::new(&livres[1]), &saida, lado, max, fatia, &estrago, degrade, &op),
         _ => lote(&livres, &saida, &op),
     }
 }
@@ -219,11 +222,11 @@ fn estragar(limpa: &Imagem, tipo: &str, tmp: &Path) -> Option<(Imagem, Imagem)> 
     Some((Imagem { w: limpa.w, h: limpa.h, px }, r?))
 }
 
-fn gabarito(pasta: &Path, saida: &Path, lado: usize, max: usize, fatia: (usize, usize), estrago: &str, op: &Opcoes) -> Result<(), String> {
+fn gabarito(pasta: &Path, saida: &Path, lado: usize, max: usize, fatia: (usize, usize), estrago: &str, degrade: bool, op: &Opcoes) -> Result<(), String> {
     std::fs::create_dir_all(saida).map_err(|e| e.to_string())?;
     let mut arqs: Vec<PathBuf> = std::fs::read_dir(pasta).map_err(|e| e.to_string())?.flatten().map(|x| x.path()).filter(|p| p.extension().is_some_and(|e| e == "svg")).collect();
     arqs.sort();
-    let chapado = |s: &str| !["radient", "<image", "filter", "<mask", "<text", "pattern", "opacity"].iter().any(|k| s.contains(k));
+    let chapado = |s: &str| s.contains("linearGradient") == degrade && ![if degrade { "radialGradient" } else { "radient" }, "<image", "filter", "<mask", "<text", "pattern", "opacity"].iter().any(|k| s.contains(k));
     let arqs: Vec<(PathBuf, String)> = arqs.into_iter().filter_map(|p| std::fs::read_to_string(&p).ok().map(|s| (p, s))).filter(|x| chapado(&x.1)).enumerate().filter(|(i, _)| i % fatia.1 == fatia.0).map(|x| x.1).take(max).collect();
     let t0 = Instant::now();
     let v: Vec<Value> = arqs

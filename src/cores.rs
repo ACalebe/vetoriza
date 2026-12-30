@@ -1,6 +1,7 @@
 //! Paleta das áreas chapadas e rótulo de cada pixel.
 //! Cores ficam em RGBA pré-multiplicado (0..1), assim "transparente" é só mais uma cor.
 
+use crate::degrade::{self, Degrade};
 use std::collections::HashMap;
 
 pub type Cor = [f32; 4];
@@ -79,6 +80,8 @@ pub enum Sujeira {
 pub fn sujeira(img: &Imagem) -> Sujeira {
     let (w, h) = (img.w, img.h);
     let (mut leve, mut forte, mut bordas) = (0usize, 0usize, 0usize);
+    // variação suave de degradê não é chiado
+    let (_, marca) = degrade::achar(img, false);
     let mut perto = vec![false; w * h];
     let mut fraco = vec![false; w * h];
     for y in 0..h {
@@ -86,7 +89,7 @@ pub fn sujeira(img: &Imagem) -> Sujeira {
             let i = y * w + x;
             let dx = if x + 1 < w { dist(img.px[i], img.px[i + 1]) } else { 0.0 };
             let dy = if y + 1 < h { dist(img.px[i], img.px[i + w]) } else { 0.0 };
-            if dx > 0.003 && dx < 0.04 { leve += 1 } else if dx > 0.15 { forte += 1 }
+            if marca[i] == degrade::NENHUM && dx > 0.003 && dx < 0.04 { leve += 1 } else if dx > 0.15 { forte += 1 }
             fraco[i] = dx > 0.003;
             if dx > 0.06 || dy > 0.06 {
                 bordas += 1;
@@ -96,7 +99,7 @@ pub fn sujeira(img: &Imagem) -> Sujeira {
             }
         }
     }
-    let longe = (0..w * h).filter(|&i| fraco[i] && !perto[i]).count() as f64 / bordas.max(1) as f64;
+    let longe = (0..w * h).filter(|&i| fraco[i] && !perto[i] && marca[i] == degrade::NENHUM).count() as f64 / bordas.max(1) as f64;
     let razao = leve as f64 / forte.max(1) as f64;
     if leve < (w + h) / 4 {
         Sujeira::Limpa
@@ -153,9 +156,22 @@ pub fn limpar(img: &Imagem) -> Imagem {
 
 pub struct Rotulos {
     pub paleta: Vec<Cor>,
+    /// Para cada cor da paleta, o degradê que ela representa, se for um.
+    pub degrades: Vec<Option<Degrade>>,
+    pub largura: usize,
     pub mapa: Vec<u16>,
     /// Composição de cada pixel: (cor a, cor b, quanto de a).
     pub partes: Vec<(u16, u16, f32)>,
+}
+
+impl Rotulos {
+    /// Cor do rótulo `k` no pixel `i`: num degradê ela depende do lugar.
+    pub fn cor_em(&self, k: usize, i: usize) -> Cor {
+        match &self.degrades[k] {
+            Some(g) => g.cor((i % self.largura) as f32 + 0.5, (i / self.largura) as f32 + 0.5),
+            None => self.paleta[k],
+        }
+    }
 }
 
 const NADA: u16 = u16::MAX;
@@ -196,10 +212,12 @@ pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
         }
     }
 
+    let (degrades, marca) = degrade::achar(img, op.sujo);
+
     // Histograma quantizado; miolo pesa mais que linha fina.
     let mut hist: HashMap<[i16; 4], (f64, f64, [f64; 4])> = HashMap::new();
     for (i, &p) in img.px.iter().enumerate() {
-        if tipo[i] == 0 {
+        if tipo[i] == 0 || marca[i] != degrade::NENHUM {
             continue;
         }
         let k = p.map(|v| (v * 64.0).round() as i16);
@@ -278,12 +296,17 @@ pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
             break;
         }
     }
-    if paleta.is_empty() {
+    if paleta.is_empty() && degrades.is_empty() {
         paleta.push(img.px[0]);
     }
+    let lisas = paleta.len();
+    for g in &degrades {
+        paleta.push(g.cor(w as f32 / 2.0, h as f32 / 2.0));
+    }
+    let cor = |k: u16, i: usize| if (k as usize) < lisas { paleta[k as usize] } else { degrades[k as usize - lisas].cor((i % w) as f32 + 0.5, (i / w) as f32 + 0.5) };
     let perto = |p: Cor| {
         let mut m = (f32::MAX, 0usize);
-        for (i, &c) in paleta.iter().enumerate() {
+        for (i, &c) in paleta[..lisas].iter().enumerate() {
             let d = dist(p, c);
             if d < m.0 {
                 m = (d, i);
@@ -293,9 +316,11 @@ pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
     };
     let mut mapa = vec![NADA; w * h];
     for i in 0..w * h {
-        if tipo[i] > 0 {
+        if marca[i] != degrade::NENHUM {
+            mapa[i] = lisas as u16 + marca[i];
+        } else if tipo[i] > 0 && lisas > 0 {
             let (d, k) = perto(img.px[i]);
-            if tipo[i] == 2 || d < juntar {
+            if tipo[i] == 2 && (degrades.is_empty() || d < 2.0 * juntar) || d < juntar {
                 mapa[i] = k as u16;
             }
         }
@@ -337,7 +362,7 @@ pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
                 let mut m = (f32::MAX, (a, a, 1.0));
                 for b in 0..paleta.len() as u16 {
                     if b != a {
-                        let (r, t) = residuo_mistura(p, paleta[a as usize], paleta[b as usize]);
+                        let (r, t) = residuo_mistura(p, cor(a, i), cor(b, i));
                         if r < m.0 { m = (r, (a, b, t)) }
                     }
                 }
@@ -347,13 +372,13 @@ pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
                 0 => perto(p).1 as u16,
                 1 => {
                     let (d, k) = perto(p);
-                    if d < 0.5 * dist(p, paleta[cand[0].0 as usize]) { k as u16 } else { cand[0].0 }
+                    if d < 0.5 * dist(p, cor(cand[0].0, i)) { k as u16 } else { cand[0].0 }
                 }
                 _ => {
                     let mut m = (f32::MAX, cand[0].0);
                     for a in 0..cand.len() {
                         for b in 0..a {
-                            let (ca, cb) = (paleta[cand[a].0 as usize], paleta[cand[b].0 as usize]);
+                            let (ca, cb) = (cor(cand[a].0, i), cor(cand[b].0, i));
                             let (r, t) = residuo_mistura(p, ca, cb);
                             let custo = r + 0.01 * (cand[a].1 + cand[b].1);
                             if custo < m.0 {
@@ -367,7 +392,8 @@ pub fn rotular(img: &Imagem, op: &OpcoesCor) -> Rotulos {
             };
         }
     }
-    Rotulos { paleta, mapa, partes }
+    let degrades = (0..lisas).map(|_| None).chain(degrades.iter().cloned().map(Some)).collect();
+    Rotulos { paleta, degrades, largura: w, mapa, partes }
 }
 
 /// Amplia a quantidade de cada cor, e não a imagem: assim não nasce tom intermediário.
@@ -381,7 +407,7 @@ pub fn ampliar(rot: &Rotulos, w: usize, h: usize, k: usize) -> (Rotulos, Vec<Vec
         })
         .collect();
     let mapa = (0..w * h * k * k).map(|i| (0..camadas.len()).max_by(|&a, &b| camadas[a][i].total_cmp(&camadas[b][i])).unwrap() as u16).collect();
-    (Rotulos { paleta: rot.paleta.clone(), mapa, partes: vec![] }, camadas)
+    (Rotulos { paleta: rot.paleta.clone(), degrades: rot.degrades.clone(), largura: rot.largura, mapa, partes: vec![] }, camadas)
 }
 
 #[cfg(test)]

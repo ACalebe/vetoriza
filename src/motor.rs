@@ -49,7 +49,7 @@ fn passada(img: &Imagem, op: &Opcoes, k: usize) -> Result<Resultado, String> {
     let original = img;
     let limpa;
     let img = if sujo { limpa = cores::em_brilho(&cores::limpar(img)); &limpa } else { img };
-    let q = if sujo { 4.0 } else if op.cor.halo { 1.6 } else { 1.0 };
+    let q: f64 = if sujo { 4.0 } else if op.cor.halo { 1.6 } else { 1.0 };
     if op.tol <= 0.0 {
         // imagem pequena será vista ampliada: meio pixel ali aparece mais
         let porte = (img.w.max(img.h) as f64 / 1000.0).clamp(0.55, 1.0);
@@ -91,8 +91,10 @@ fn passada(img: &Imagem, op: &Opcoes, k: usize) -> Result<Resultado, String> {
     for p in mapa.arcos.iter_mut().flat_map(|a| &mut a.pts) {
         *p = [p[0] / k as f64 - m as f64, p[1] / k as f64 - m as f64];
     }
-    let mut tol = vec![op.tol; mapa.arcos.len()];
-    let mut formas: Vec<_> = mapa.arcos.iter().map(|a| ajuste::ajustar(&a.pts, a.fechado, op.tol, q)).collect();
+    // contorno em degraus só conhece a borda com meio pixel de incerteza
+    let mut tol: Vec<f64> = mapa.arcos.iter().map(|a| if a.degraus { op.tol.max(0.6) } else { op.tol }).collect();
+    let qa = |a: &contorno::Arco| if a.degraus { q.max(4.0) } else { q };
+    let mut formas: Vec<_> = mapa.arcos.iter().zip(&tol).map(|(a, &t)| ajuste::ajustar(&a.pts, a.fechado, t, qa(a))).collect();
     let paleta: Vec<_> = rot.paleta.iter().map(|&c| if sujo { cores::do_brilho(c) } else { c }).collect();
     let cor_fundo = fundo.map(|f| paleta[f]);
     let avaliar = |formas: &[ajuste::Forma]| -> Result<_, String> {
@@ -114,9 +116,9 @@ fn passada(img: &Imagem, op: &Opcoes, k: usize) -> Result<Resultado, String> {
                     p[0] > m.0 as f64 - 1.5 && p[0] < m.2 as f64 + 2.5 && p[1] > m.1 as f64 - 1.5 && p[1] < m.3 as f64 + 2.5
                 })
             };
-            if a.pts.iter().any(perto) {
+            if !a.degraus && a.pts.iter().any(perto) {
                 tol[i] *= 0.55;
-                novas[i] = ajuste::ajustar(&a.pts, a.fechado, tol[i], q);
+                novas[i] = ajuste::ajustar(&a.pts, a.fechado, tol[i], qa(a));
                 mexeu = true;
             }
         }

@@ -1,7 +1,7 @@
 # python3 dif.py <antes> <depois>: quem melhorou e quem piorou, por tipo
 import json,sys
 A,B=sys.argv[1:3]
-for e in ['limpo','jpg','zap','print','peq']:
+for e in ['limpo','jpg','zap','print','peq','gif']:
   try: v=json.load(open(f'saida/{B}-{e}/gabarito.json')); a={x['nome']:x for x in json.load(open(f'saida/{A}-{e}/gabarito.json'))}
   except FileNotFoundError: continue
   k='ruins' if e=='limpo' else 'real_ruins'; v=[x for x in v if x['nome'] in a and k in x and k in a[x['nome']]]

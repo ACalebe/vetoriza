@@ -5,4 +5,4 @@ cargo build --release 2>&1 | grep -A7 -E "^(error|warning)" && exit 1
 cargo test --release 2>&1 | grep -E "FAILED|panicked|^test result"
 G=~/.claude/skills/logo-design/assets/library/svg
 echo "[limpo]"; ./target/release/vetoriza gabarito $G -o saida/$n-limpo --nucleos 8 --fatia $f "$@" | tail -3
-for e in jpg zap print peq; do echo "[$e]"; ./target/release/vetoriza gabarito $G -o saida/$n-$e --estrago $e --nucleos 8 --fatia $f "$@" | tail -2; done
+for e in jpg zap print peq gif; do echo "[$e]"; ./target/release/vetoriza gabarito $G -o saida/$n-$e --estrago $e --nucleos 8 --fatia $f "$@" | tail -2; done

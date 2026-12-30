@@ -14,6 +14,8 @@ pub struct Arco {
     /// Pontos subpixel, com `esq` à esquerda do sentido de percurso (y para baixo).
     pub pts: Vec<P>,
     pub fechado: bool,
+    /// Contorno em degraus de pixel, sem suavização na imagem.
+    pub degraus: bool,
     pub esq: usize,
     pub dir: usize,
     pub ini: usize,
@@ -191,6 +193,7 @@ pub fn tracar(w: usize, h: usize, cob: &dyn Fn(usize, usize, usize) -> f32, rot:
             })
             .map(|i| pts[i].0)
             .collect();
+        let degraus = alisar_degraus(&mut pts, laco, k);
         if !laco {
             pts.insert(0, [x0 as f64, y0 as f64]);
             pts.push([x as f64, y as f64]);
@@ -198,6 +201,7 @@ pub fn tracar(w: usize, h: usize, cob: &dyn Fn(usize, usize, usize) -> f32, rot:
         arcos.push(Arco {
             pts,
             fechado: laco,
+            degraus,
             esq: reg(e0.0, e0.1),
             dir: reg(r0.0, r0.1),
             ini: vid(x0, y0),
@@ -279,6 +283,35 @@ pub fn tracar(w: usize, h: usize, cob: &dyn Fn(usize, usize, usize) -> f32, rot:
         }
     }
     Mapa { regioes, arcos, lacos }
+}
+
+/// Borda sem suavização: todo ponto cai na divisa exata entre pixels, com desvio de até meio pixel.
+/// A média ao longo do contorno devolve a linha que gerou os degraus.
+fn alisar_degraus(pts: &mut Vec<P>, laco: bool, k: usize) -> bool {
+    let n = pts.len();
+    if n < 12 || k > 1 {
+        return false;
+    }
+    let inteiro = |v: f64| (v - v.round()).abs() < 0.1;
+    let na_grade = pts.iter().filter(|p| inteiro(p[0]) || inteiro(p[1])).count();
+    let vira = pts.windows(2).filter(|w| (w[0][0] - w[1][0]).abs() > 0.1 && (w[0][1] - w[1][1]).abs() > 0.1).count();
+    // retângulo alinhado também cai na grade, mas quase não tem degrau
+    if na_grade * 100 < n * 93 || vira * 12 < n {
+        return false;
+    }
+    for r in [3i64, 2] {
+        let o = pts.clone();
+        for i in 0..n as i64 {
+            let r = if laco { r } else { r.min(i).min(n as i64 - 1 - i) };
+            let mut s = [0.0; 2];
+            for j in -r..=r {
+                let q = o[(i + j).rem_euclid(n as i64) as usize];
+                s = [s[0] + q[0], s[1] + q[1]];
+            }
+            pts[i as usize] = [s[0] / (2 * r + 1) as f64, s[1] / (2 * r + 1) as f64];
+        }
+    }
+    true
 }
 
 /// A junção real é onde as retas dos arcos se encontram; perto dela o serrilhado mistura três cores.

@@ -18,7 +18,7 @@ const AJUDA: &str = "vetoriza: logos e ícones em SVG, com poucos pontos
   vetoriza <pasta ou imagens...> [-o saida] [opções]
   vetoriza julgar <original> <vetor.svg>
   vetoriza png <vetor.svg> <saida.png> [--lado N]
-  vetoriza gabarito <pasta de svgs> [-o saida] [--lado 1000] [--max N] [--fatia i/n] [--estrago jpg|zap|print|peq]
+  vetoriza gabarito <pasta de svgs> [-o saida] [--lado 1000] [--max N] [--fatia i/n] [--estrago jpg|zap|print|peq|gif]
 
 Opções:
   --sem-fundo      a cor de fundo vira transparente
@@ -195,8 +195,15 @@ fn potrace(img: &Imagem, dir: &Path, nome: &str) -> Option<(usize, f64)> {
 /// Imagem limpa sobre branco e a versão estragada dela, como chega na vida real.
 fn estragar(limpa: &Imagem, tipo: &str, tmp: &Path) -> Option<(Imagem, Imagem)> {
     let px: Vec<cores::Cor> = limpa.px.iter().map(|p| { let k = 1.0 - p[3]; [p[0] + k, p[1] + k, p[2] + k, 1.0] }).collect();
+    if tipo == "gif" {
+        // sem suavização: cada pixel vira a cor chapada mais presente nele
+        let i = Imagem { w: limpa.w, h: limpa.h, px };
+        let r = cores::rotular(&i, &cores::OpcoesCor::default());
+        let z = Imagem { w: i.w, h: i.h, px: r.mapa.iter().map(|&c| r.paleta[c as usize]).collect() };
+        return Some((i, z));
+    }
     let b: Vec<u8> = px.iter().flat_map(|p| p.map(|v| (v * 255.0).round() as u8)).collect();
-    let (a, z) = (tmp.with_extension("a.png"), tmp.with_extension(if tipo == "print" || tipo == "peq" { "z.png" } else { "z.jpg" }));
+    let (a, z) = (tmp.with_extension("a.png"), tmp.with_extension(if ["print", "peq"].contains(&tipo) { "z.png" } else { "z.jpg" }));
     image::save_buffer(&a, &b, limpa.w as u32, limpa.h as u32, image::ColorType::Rgba8).ok()?;
     let mut c = std::process::Command::new("magick");
     c.env("MAGICK_THREAD_LIMIT", "1").arg(&a).args(["-alpha", "off"]);
@@ -264,7 +271,7 @@ fn gabarito(pasta: &Path, saida: &Path, lado: usize, max: usize, fatia: (usize, 
     println!("mediana: desvio {:.3} px · pontos/gabarito {:.2} · {:.0} ms", mediana(&|x| x["desvio"].as_f64(), &bons), mediana(&razao("pontos", "gabarito"), &bons), mediana(&|x| x["ms"].as_f64(), &bons));
     if !estrago.is_empty() {
         // medido no tamanho cheio: numa imagem menor, o mesmo erro aparece ampliado
-        let folga = match estrago { "zap" => 1.25, "print" => 1.37, "peq" => 3.85, _ => 1.0 };
+        let folga = match estrago { "zap" => 1.25, "print" => 1.37, "gif" => 2.0, "peq" => 3.85, _ => 1.0 };
         let bom = |x: &Value| x["real_ruins"].as_f64().unwrap_or(1e9) <= 60.0 * folga * folga && x["real"].as_f64().unwrap_or(1e9) < 0.35 * folga;
         let n = |f: &dyn Fn(&&&Value) -> bool| bons.iter().filter(|x| f(x)).count();
         println!("contra o limpo: desvio {:.3} px · bons de fato {} · juiz reprovou bom {} · juiz aprovou ruim {}", mediana(&|x| x["real"].as_f64(), &bons), n(&|x| bom(x)), n(&|x| bom(x) && x["aprovado"] == false), n(&|x| !bom(x) && x["aprovado"] == true));

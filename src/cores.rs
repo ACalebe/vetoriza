@@ -76,6 +76,23 @@ pub fn esta_sujo(img: &Imagem) -> bool {
     leve as f64 > 1.5 * forte as f64 && leve > img.w + img.h
 }
 
+const CROMA: f32 = 0.5;
+
+/// Brilho pesa mais que cor: JPG guarda a cor em meia resolução, então a borda nítida está no brilho.
+pub fn em_brilho(img: &Imagem) -> Imagem {
+    let px = img.px.iter().map(|p| {
+        let y = 0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2];
+        [y * 3f32.sqrt(), (p[2] - y) * CROMA, (p[0] - y) * CROMA, p[3]]
+    });
+    Imagem { w: img.w, h: img.h, px: px.collect() }
+}
+
+pub fn do_brilho(c: Cor) -> Cor {
+    let y = c[0] / 3f32.sqrt();
+    let (b, r) = (y + c[1] / CROMA, y + c[2] / CROMA);
+    [r, (y - 0.299 * r - 0.114 * b) / 0.587, b, c[3]].map(|v| v.clamp(0.0, 1.0))
+}
+
 /// Mediana 3x3 por canal só onde não há borda forte: tira o chiado sem mover contornos.
 pub fn limpar(img: &Imagem) -> Imagem {
     let (w, h) = (img.w, img.h);

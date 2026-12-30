@@ -50,6 +50,8 @@ pub fn render_margem(t: &usvg::Tree, k: f32, margem: usize) -> Imagem {
 /// `sujo`: ignora o chiado de compressão, que o vetor não deve copiar.
 pub fn comparar(a: &Imagem, b: &Imagem, sujo: bool) -> Nota {
     let piso = if sujo { 0.12 } else { 0.03 };
+    let (ca, cb);
+    let (a, b) = if sujo { (ca, cb) = (crate::cores::em_brilho(a), crate::cores::em_brilho(b)); (&ca, &cb) } else { (a, b) };
     let (w, h) = (a.w, a.h);
     let (mut erro, mut borda) = (0f64, 0f64);
     let mut ruim = vec![false; w * h];

@@ -18,7 +18,7 @@ const AJUDA: &str = "vetoriza: logos e ícones em SVG, com poucos pontos
   vetoriza <pasta ou imagens...> [-o saida] [opções]
   vetoriza julgar <original> <vetor.svg>
   vetoriza png <vetor.svg> <saida.png> [--lado N]
-  vetoriza gabarito <pasta de svgs> [-o saida] [--lado 1000] [--max N] [--fatia i/n]
+  vetoriza gabarito <pasta de svgs> [-o saida] [--lado 1000] [--max N] [--fatia i/n] [--estrago jpg|zap|print|peq]
 
 Opções:
   --sem-fundo      a cor de fundo vira transparente
@@ -45,6 +45,7 @@ fn rodar() -> Result<(), String> {
     let mut op = Opcoes::default();
     let (mut livres, mut saida, mut lado, mut max, mut fatia) = (vec![], PathBuf::from("vetores"), 1000usize, usize::MAX, (0usize, 1usize));
     let mut lado_dado = false;
+    let mut estrago = String::new();
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         let mut v = || it.next().ok_or(format!("{a} precisa de um valor"));
@@ -53,6 +54,7 @@ fn rodar() -> Result<(), String> {
             "-h" | "--help" => { println!("{AJUDA}"); return Ok(()); }
             "-o" => saida = v()?.into(),
             "--sem-fundo" => op.sem_fundo = true,
+            "--estrago" => estrago = v()?,
             "--sem-ampliar" => op.sem_ampliar = true,
             "--cores" => op.cor.max_cores = num(v()?)?,
             "--juntar" => op.cor.juntar = num(v()?)?,
@@ -77,7 +79,7 @@ fn rodar() -> Result<(), String> {
             let b: Vec<u8> = i.px.iter().flat_map(|p| { let a = p[3].max(1e-6); [p[0] / a, p[1] / a, p[2] / a, p[3]].map(|v| (v * 255.0).round().min(255.0) as u8) }).collect();
             image::save_buffer(&livres[2], &b, i.w as u32, i.h as u32, image::ColorType::Rgba8).map_err(|e| e.to_string())
         }
-        Some("gabarito") if livres.len() == 2 => gabarito(Path::new(&livres[1]), &saida, lado, max, fatia, &op),
+        Some("gabarito") if livres.len() == 2 => gabarito(Path::new(&livres[1]), &saida, lado, max, fatia, &estrago, &op),
         _ => lote(&livres, &saida, &op),
     }
 }
@@ -188,7 +190,27 @@ fn potrace(img: &Imagem, dir: &Path, nome: &str) -> Option<(usize, f64)> {
     Some((juiz::contar_nos(&t), juiz::comparar(img, &juiz::render(&t, img.w, img.h, None), false).desvio))
 }
 
-fn gabarito(pasta: &Path, saida: &Path, lado: usize, max: usize, fatia: (usize, usize), op: &Opcoes) -> Result<(), String> {
+/// Imagem limpa sobre branco e a versão estragada dela, como chega na vida real.
+fn estragar(limpa: &Imagem, tipo: &str, tmp: &Path) -> Option<(Imagem, Imagem)> {
+    let px: Vec<cores::Cor> = limpa.px.iter().map(|p| { let k = 1.0 - p[3]; [p[0] + k, p[1] + k, p[2] + k, 1.0] }).collect();
+    let b: Vec<u8> = px.iter().flat_map(|p| p.map(|v| (v * 255.0).round() as u8)).collect();
+    let (a, z) = (tmp.with_extension("a.png"), tmp.with_extension(if tipo == "print" || tipo == "peq" { "z.png" } else { "z.jpg" }));
+    image::save_buffer(&a, &b, limpa.w as u32, limpa.h as u32, image::ColorType::Rgba8).ok()?;
+    let mut c = std::process::Command::new("magick");
+    c.env("MAGICK_THREAD_LIMIT", "1").arg(&a).args(["-alpha", "off"]);
+    match tipo {
+        "jpg" => c.args(["-sampling-factor", "4:2:0", "-quality", "82"]),
+        "zap" => c.args(["-resize", "80%", "-sampling-factor", "4:2:0", "-quality", "60"]),
+        "print" => c.args(["-filter", "Triangle", "-resize", "73%"]),
+        _ => c.args(["-filter", "Lanczos", "-resize", "26%"]),
+    };
+    let ok = c.arg(&z).status().ok()?.success();
+    let r = ok.then(|| abrir_imagem(&z).ok()).flatten();
+    let _ = (std::fs::remove_file(&a), std::fs::remove_file(&z));
+    Some((Imagem { w: limpa.w, h: limpa.h, px }, r?))
+}
+
+fn gabarito(pasta: &Path, saida: &Path, lado: usize, max: usize, fatia: (usize, usize), estrago: &str, op: &Opcoes) -> Result<(), String> {
     std::fs::create_dir_all(saida).map_err(|e| e.to_string())?;
     let mut arqs: Vec<PathBuf> = std::fs::read_dir(pasta).map_err(|e| e.to_string())?.flatten().map(|x| x.path()).filter(|p| p.extension().is_some_and(|e| e == "svg")).collect();
     arqs.sort();
@@ -204,6 +226,7 @@ fn gabarito(pasta: &Path, saida: &Path, lado: usize, max: usize, fatia: (usize, 
             let margem = lado / 40;
             let img = juiz::render_margem(&t, (lado - 2 * margem) as f32 / z.width().max(z.height()), margem);
             let nos = juiz::contar_nos(&t);
+            let (limpa, img) = if estrago.is_empty() { (None, img) } else { let (l, e) = estragar(&img, estrago, &saida.join(&nome))?; (Some(l), e) };
             let t1 = Instant::now();
             let r = match std::panic::catch_unwind(|| vetorizar(&img, op)) {
                 Ok(Ok(r)) => r,
@@ -213,11 +236,17 @@ fn gabarito(pasta: &Path, saida: &Path, lado: usize, max: usize, fatia: (usize, 
             let ms = t1.elapsed().as_millis() as u64;
             let _ = std::fs::write(saida.join(format!("{nome}.svg")), &r.svg.texto);
             let _ = std::fs::write(saida.join(format!("{nome}.pontos.svg")), &r.svg.esqueleto);
-            if !r.nota.aprovado() {
+            // com estrago, o que vale é a distância até o logo limpo, não até a imagem suja
+            let real = limpa.as_ref().and_then(|l| Some(juiz::comparar(l, &juiz::render(&juiz::abrir(&r.svg.texto).ok()?, l.w, l.h, None), false)));
+            if let (Some(l), Some(n)) = (&limpa, &real) {
+                if n.ruins() > 60 || !r.nota.aprovado() {
+                    tira(l, &r.svg.texto, &saida.join(format!("{nome}.tira.png")));
+                }
+            } else if !r.nota.aprovado() {
                 tira(&img, &r.svg.texto, &saida.join(format!("{nome}.tira.png")));
             }
             let pot = if r.cores == 2 && img.px.iter().any(|p| p[3] < 0.01) { potrace(&img, saida, &nome) } else { None };
-            Some(json!({"nome": nome, "gabarito": nos, "pontos": r.svg.pontos, "desvio": r.nota.desvio, "ruins": r.nota.ruins(), "aprovado": r.nota.aprovado(), "cores": r.cores, "ms": ms,
+            Some(json!({"nome": nome, "gabarito": nos, "pontos": r.svg.pontos, "desvio": r.nota.desvio, "ruins": r.nota.ruins(), "aprovado": r.nota.aprovado(), "cores": r.cores, "ms": ms, "real": real.as_ref().map(|n| n.desvio), "real_ruins": real.as_ref().map(|n| n.ruins()),
                 "potrace": pot.map(|p| p.0), "potrace_desvio": pot.map(|p| p.1)}))
         })
         .collect();
@@ -231,6 +260,14 @@ fn gabarito(pasta: &Path, saida: &Path, lado: usize, max: usize, fatia: (usize, 
     let com: Vec<&Value> = bons.iter().copied().filter(|x| !x["potrace"].is_null()).collect();
     println!("{} logos em {:.1} s · {} erros · {} aprovados", v.len(), t0.elapsed().as_secs_f64(), v.len() - bons.len(), bons.iter().filter(|x| x["aprovado"] == true).count());
     println!("mediana: desvio {:.3} px · pontos/gabarito {:.2} · {:.0} ms", mediana(&|x| x["desvio"].as_f64(), &bons), mediana(&razao("pontos", "gabarito"), &bons), mediana(&|x| x["ms"].as_f64(), &bons));
+    if !estrago.is_empty() {
+        // medido no tamanho cheio: numa imagem menor, o mesmo erro aparece ampliado
+        let folga = match estrago { "zap" => 1.25, "print" => 1.37, "peq" => 3.85, _ => 1.0 };
+        let bom = |x: &Value| x["real_ruins"].as_f64().unwrap_or(1e9) <= 60.0 * folga * folga && x["real"].as_f64().unwrap_or(1e9) < 0.35 * folga;
+        let n = |f: &dyn Fn(&&&Value) -> bool| bons.iter().filter(|x| f(x)).count();
+        println!("contra o limpo: desvio {:.3} px · bons de fato {} · juiz reprovou bom {} · juiz aprovou ruim {}", mediana(&|x| x["real"].as_f64(), &bons), n(&|x| bom(x)), n(&|x| bom(x) && x["aprovado"] == false), n(&|x| !bom(x) && x["aprovado"] == true));
+        return std::fs::write(saida.join("gabarito.json"), serde_json::to_string_pretty(&v).unwrap()).map_err(|e| e.to_string());
+    }
     println!("contra o Potrace ({} de uma cor): nossos/potrace {:.2} · desvio {:.3} x {:.3} · vence nos dois em {}", com.len(), mediana(&razao("pontos", "potrace"), &com), mediana(&|x| x["desvio"].as_f64(), &com), mediana(&|x| x["potrace_desvio"].as_f64(), &com),
         com.iter().filter(|x| x["pontos"].as_f64() <= x["potrace"].as_f64() && x["desvio"].as_f64() <= x["potrace_desvio"].as_f64()).count());
     std::fs::write(saida.join("gabarito.json"), serde_json::to_string_pretty(&v).unwrap()).map_err(|e| e.to_string())

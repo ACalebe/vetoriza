@@ -59,8 +59,9 @@ fn passada(img: &Imagem, op: &Opcoes) -> Result<Resultado, String> {
     let mut op = op.clone();
     op.cor.sujo |= cores::esta_sujo(img);
     let sujo = op.cor.sujo;
+    let original = img;
     let limpa;
-    let img = if sujo { limpa = cores::limpar(img); &limpa } else { img };
+    let img = if sujo { limpa = cores::em_brilho(&cores::limpar(img)); &limpa } else { img };
     let q = if sujo { 4.0 } else { 1.0 };
     if sujo {
         op.tol = op.tol.max(0.65);
@@ -93,10 +94,11 @@ fn passada(img: &Imagem, op: &Opcoes) -> Result<Resultado, String> {
     }
     let mut tol = vec![op.tol; mapa.arcos.len()];
     let mut formas: Vec<_> = mapa.arcos.iter().map(|a| ajuste::ajustar(&a.pts, a.fechado, op.tol, q)).collect();
-    let cor_fundo = fundo.map(|f| rot.paleta[f]);
+    let paleta: Vec<_> = rot.paleta.iter().map(|&c| if sujo { cores::do_brilho(c) } else { c }).collect();
+    let cor_fundo = fundo.map(|f| paleta[f]);
     let avaliar = |formas: &[ajuste::Forma]| -> Result<_, String> {
-        let svg = montagem::montar(img.w, img.h, &mapa, formas, &rot.paleta, fundo);
-        let nota = juiz::comparar(img, &juiz::render(&juiz::abrir(&svg.texto)?, img.w, img.h, cor_fundo), sujo);
+        let svg = montagem::montar(img.w, img.h, &mapa, formas, &paleta, fundo);
+        let nota = juiz::comparar(original, &juiz::render(&juiz::abrir(&svg.texto)?, img.w, img.h, cor_fundo), sujo);
         Ok((svg, nota))
     };
     let (mut svg, mut nota) = avaliar(&formas)?;
